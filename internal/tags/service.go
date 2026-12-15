@@ -46,17 +46,34 @@ func (NoopTagger) Restore(ctx context.Context, ref files.Ref, snapshot string) e
 }
 
 type tagSnapshot struct {
-	sides []sideChange
-	track domain.Track
-	file  string
+	previousSource string
+	sides          []sideChange
+	track          domain.Track
+	file           string
 }
 
 type TagsService struct {
-	store       storage.Store
-	metadata    *metadata.Service
-	tagger      Tagger
-	snapshots   map[string]tagSnapshot
-	beforeWrite func(domain.Track) func()
+	store        storage.Store
+	metadata     *metadata.Service
+	tagger       Tagger
+	snapshots    map[string]tagSnapshot
+	beforeWrite  func(domain.Track) func()
+	lyricSources map[string]string
+	onLyrics     func(string)
+}
+
+// OnLyrics installs a nonblocking listener before playback starts.
+func OnLyrics(s *TagsService, fn func(string)) { s.onLyrics = fn }
+
+// PlaybackLyrics reads both copies and the last explicit write target atomically.
+func PlaybackLyrics(ctx context.Context, s *TagsService, id string) (domain.TagSet, string, error) {
+	unlock := s.store.LockTrackChanges()
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return domain.TagSet{}, "", err
+	}
+	set, err := s.Read(ctx, id)
+	return set, s.lyricSources[id], err
 }
 
 // SetWriteGuard coordinates in-place audio file changes with the player.
@@ -67,10 +84,11 @@ func SetWriteGuard(s *TagsService, guard func(domain.Track) func()) {
 
 func New(store storage.Store, meta *metadata.Service) *TagsService {
 	return &TagsService{
-		store:     store,
-		metadata:  meta,
-		tagger:    NoopTagger{},
-		snapshots: make(map[string]tagSnapshot),
+		store:        store,
+		metadata:     meta,
+		tagger:       NoopTagger{},
+		snapshots:    make(map[string]tagSnapshot),
+		lyricSources: make(map[string]string),
 	}
 }
 
@@ -214,7 +232,8 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 		return "", fmt.Errorf("文件缺失，请先恢复文件并重新扫描")
 	}
 	ref := files.NewPathRef(track.Path)
-	before := tagSnapshot{track: track}
+	before := tagSnapshot{track: track, previousSource: s.lyricSources[track.ID]}
+	hasLyrics := patch.Lyrics != ""
 	var lrc sideChange
 	var lyrics []byte
 	if patch.WriteSidecar {
@@ -325,6 +344,15 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 		return rollback(err)
 	}
 	s.snapshots[track.ID] = before
+	if hasLyrics {
+		s.lyricSources[track.ID] = "embedded"
+		if patch.SidecarOnly {
+			s.lyricSources[track.ID] = "sidecar"
+		}
+		if s.onLyrics != nil {
+			s.onLyrics(track.ID)
+		}
+	}
 	if indexOnly && len(patch.Fields) > 0 {
 		return "仅更新曲库索引，未写入本地文件", nil
 	}
@@ -332,7 +360,7 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 }
 
 // ClearUndo requires the caller to hold the store's track change lock.
-func ClearUndo(s *TagsService) { clear(s.snapshots) }
+func ClearUndo(s *TagsService) { clear(s.snapshots); clear(s.lyricSources) }
 
 func (s *TagsService) Undo(ctx context.Context, trackID string) error {
 	unlock := s.store.LockTrackChanges()
@@ -360,5 +388,13 @@ func (s *TagsService) Undo(ctx context.Context, trackID string) error {
 		return err
 	}
 	delete(s.snapshots, trackID)
+	if before.previousSource == "" {
+		delete(s.lyricSources, trackID)
+	} else {
+		s.lyricSources[trackID] = before.previousSource
+	}
+	if s.onLyrics != nil {
+		s.onLyrics(trackID)
+	}
 	return nil
 }

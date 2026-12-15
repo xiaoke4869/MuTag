@@ -9,6 +9,7 @@ import { SettingsService, SystemService, isPreview, type AppSettings } from "../
 
 const sections = [
   { id: "appearance", label: "外观", short: "外观", icon: Monitor },
+  { id: "menubar", label: "菜单栏", short: "菜单栏", icon: SlidersHorizontal },
   { id: "directory", label: "下载目录", short: "下载", icon: FolderOpen },
   { id: "providers", label: "标签来源", short: "来源", icon: Database },
   { id: "writing", label: "标签写入", short: "写入", icon: Tags },
@@ -16,7 +17,7 @@ const sections = [
   { id: "about", label: "关于 MuTag", short: "关于", icon: Info },
 ];
 
-function SettingsNav({ scroll, ready }: { scroll: RefObject<HTMLDivElement | null>; ready: boolean }) {
+function SettingsNav({ scroll, ready, mac }: { mac: boolean; scroll: RefObject<HTMLDivElement | null>; ready: boolean }) {
   const [active, setActive] = useState("appearance");
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -35,13 +36,13 @@ function SettingsNav({ scroll, ready }: { scroll: RefObject<HTMLDivElement | nul
       observer.disconnect();
       root.removeEventListener("scroll", sync);
     };
-  }, [scroll, ready]);
+  }, [scroll, ready, mac]);
   useLayoutEffect(() => {
     nav.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active]);
 
   return <nav ref={nav} className="settings-nav" aria-label="设置分区">
-    {sections.map(({ id, label, short, icon: Icon }) =>
+    {sections.filter(s => s.id !== "menubar" || mac).map(({ id, label, short, icon: Icon }) =>
       <button key={id} type="button" aria-current={active === id ? "location" : undefined}
         aria-label={label} title={label} aria-controls={id} disabled={!ready && id !== "appearance" && id !== "about"}
         onClick={() => document.getElementById(id)?.scrollIntoView({ block: "start" })}>
@@ -61,6 +62,7 @@ export function SettingsPage() {
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || "system");
   const [lyricAlignment, setLyricAlignment] = useLyricAlignment();
   const form = draft ?? settings.data;
+  const mac = !isPreview && info.data?.os === "darwin";
   const save = useMutation({
     mutationFn: async (value: AppSettings) => {
       await SettingsService.save(value);
@@ -96,7 +98,7 @@ export function SettingsPage() {
       </button>
     </header>
     {save.error && <div role="alert" className="banner error">{String(save.error)}</div>}
-    <SettingsNav scroll={scroll} ready={!!form && !settings.error} />
+    <SettingsNav mac={mac} scroll={scroll} ready={!!form && !settings.error} />
     <div className="settings-scroll" ref={scroll}>
       <section id="appearance">
         <h2>外观</h2>
@@ -118,6 +120,7 @@ export function SettingsPage() {
       </section>
       <QueryState query={settings}>
         {form && <fieldset disabled={save.isPending}>
+          {mac && <MenuBarSettings value={form.menuBar} change={menuBar => update({ menuBar })} />}
           <section id="directory">
             <h2><label htmlFor="download-dir">下载目录</label></h2>
             <p>留空使用 ~/Downloads/MuTag，保存后对新任务生效。</p>
@@ -197,4 +200,47 @@ export function SettingsPage() {
       </section>
     </div>
   </form>;
+}
+
+function MenuBarSettings({ value, change }: {
+  value: AppSettings["menuBar"];
+  change: (next: AppSettings["menuBar"]) => void;
+}) {
+  return <section id="menubar">
+    <h2>菜单栏</h2>
+    <label className="provider">
+      <span><strong>在菜单栏显示播放器</strong>
+        <small>点击歌词打开播放界面。菜单栏空间不足时，可缩短歌词或仅显示按钮。</small>
+      </span>
+      <input type="checkbox" role="switch" aria-label="在菜单栏显示播放器" checked={value.enabled}
+        onChange={e => change({ ...value, enabled: e.target.checked })} />
+    </label>
+    {value.enabled && <>
+      <div className="setting-field">
+        <label htmlFor="menu-mode">显示内容</label>
+        <Select id="menu-mode" label="显示内容" value={value.mode} onChange={mode => change({ ...value, mode })}
+          options={[{ value: "both", label: "歌词和按钮" }, { value: "lyrics", label: "仅歌词" }, { value: "controls", label: "仅按钮" }]} />
+      </div>
+      {value.mode !== "controls" && <>
+        <label className="setting-field">歌词宽度
+          <span className="score">
+            <input type="range" min={100} max={360} step={10} value={value.width}
+              style={{ "--range-fill": (value.width - 100) / 260 * 100 + "%" } as CSSProperties}
+              onChange={e => change({ ...value, width: Number(e.target.value) })} />
+            {value.width} pt
+          </span>
+        </label>
+        <div className="setting-field">
+          <label htmlFor="menu-fallback">无同步歌词时</label>
+          <Select id="menu-fallback" label="无同步歌词时" value={value.titleOnly ? "title" : "both"}
+            onChange={v => change({ ...value, titleOnly: v === "title" })}
+            options={[{ value: "both", label: "歌名和歌手" }, { value: "title", label: "仅歌名" }]} />
+        </div>
+        <label className="check-row"><input type="checkbox" checked={value.translation}
+          onChange={e => change({ ...value, translation: e.target.checked })} />双语歌词优先显示第二行</label>
+        <label className="check-row"><input type="checkbox" checked={value.hidePaused}
+          onChange={e => change({ ...value, hidePaused: e.target.checked })} />暂停时隐藏歌词</label>
+      </>}
+    </>}
+  </section>;
 }

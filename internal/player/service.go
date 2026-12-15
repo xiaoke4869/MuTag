@@ -17,6 +17,7 @@ import (
 
 	"mutag/internal/domain"
 	"mutag/internal/storage"
+	"mutag/internal/tags"
 )
 
 type PlayerService struct {
@@ -25,7 +26,6 @@ type PlayerService struct {
 	mu      sync.Mutex
 	player  *audio.Player
 	file    *os.File
-	release func()
 	current domain.Track
 	queue   []string
 	index   int
@@ -114,6 +114,7 @@ func (s *PlayerService) Pause(ctx context.Context) error {
 	}
 	s.player.Pause()
 	s.status = "paused"
+	s.syncMediaLocked()
 	s.mu.Unlock()
 	s.notify()
 	return nil
@@ -127,6 +128,7 @@ func (s *PlayerService) Resume(ctx context.Context) error {
 	}
 	s.player.Play()
 	s.status = "playing"
+	s.syncMediaLocked()
 	s.mu.Unlock()
 	s.notify()
 	return nil
@@ -147,6 +149,7 @@ func Reset(s *PlayerService) {
 func (s *PlayerService) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopLocked()
+	mygo.NowPlaying.Clear()
 	s.status = "stopped"
 	s.mu.Unlock()
 	s.notify()
@@ -174,6 +177,7 @@ func (s *PlayerService) Toggle(ctx context.Context) error {
 		s.player.Play()
 		s.status = "playing"
 	}
+	s.syncMediaLocked()
 	s.mu.Unlock()
 	s.notify()
 	return nil
@@ -200,13 +204,10 @@ func (s *PlayerService) Prev(ctx context.Context) (domain.PlayerState, error) {
 		s.mu.Unlock()
 		return s.State(), fmt.Errorf("队列为空")
 	}
-	s.index--
-	if s.index < 0 {
-		s.index = len(s.queue) - 1
-	}
-	id := s.queue[s.index]
+	err := s.playIDLocked(ctx, s.queue[(s.index+len(s.queue)-1)%len(s.queue)])
 	s.mu.Unlock()
-	return s.Play(ctx, id)
+	s.notify()
+	return s.State(), err
 }
 
 func (s *PlayerService) Seek(ctx context.Context, seconds float64) error {
@@ -216,6 +217,7 @@ func (s *PlayerService) Seek(ctx context.Context, seconds float64) error {
 		return fmt.Errorf("当前没有播放")
 	}
 	s.player.Seek(time.Duration(seconds * float64(time.Second)))
+	s.syncMediaLocked()
 	s.mu.Unlock()
 	s.notify()
 	return nil
@@ -283,6 +285,12 @@ func (s *PlayerService) onEnd(p *audio.Player) {
 
 func (s *PlayerService) openLocked(track domain.Track, position time.Duration, playing bool) error {
 	s.stopLocked()
+	defer func() {
+		if s.player == nil {
+			s.status = "error"
+			mygo.NowPlaying.Clear()
+		}
+	}()
 	if track.Path == "" {
 		return fmt.Errorf("该曲目没有本地文件")
 	}
@@ -302,31 +310,44 @@ func (s *PlayerService) openLocked(track domain.Track, position time.Duration, p
 		p.Seek(position)
 	}
 	p.OnEnd(func() { s.onEnd(p) })
-	s.release = mygo.NowPlaying.Control(p)
-	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
-		Title:    track.Title,
-		Artist:   track.Artist,
-		Album:    track.Album,
-		Duration: time.Duration(track.Duration * float64(time.Second)),
-		Commands: mygo.MediaNext | mygo.MediaPrevious,
-	})
 	s.player = p
 	s.file = f
 	s.current = track
 	s.status = "paused"
+	mediaState := mygo.PlaybackPaused
 	if playing {
 		p.Play()
 		s.status = "playing"
+		mediaState = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.Sync()
+	duration := p.Duration()
+	if duration <= 0 {
+		duration = time.Duration(track.Duration * float64(time.Second))
+	}
+	commands := mygo.MediaNext | mygo.MediaPrevious | mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop
+	if duration > 0 {
+		commands |= mygo.MediaSeek
+	}
+	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+		Title:    track.Title,
+		Artist:   track.Artist,
+		Album:    track.Album,
+		Artwork:  tags.Artwork(track.Path),
+		Duration: duration, Position: p.Position(), State: mediaState,
+		Commands: commands,
+	})
 	return nil
 }
 
-func (s *PlayerService) stopLocked() {
-	if s.release != nil {
-		s.release()
-		s.release = nil
+func (s *PlayerService) syncMediaLocked() {
+	state := mygo.PlaybackPaused
+	if s.status == "playing" {
+		state = mygo.PlaybackPlaying
 	}
+	mygo.NowPlaying.SetPlayback(state, s.player.Position())
+}
+
+func (s *PlayerService) stopLocked() {
 	if s.player != nil {
 		s.player.Close()
 		s.player = nil

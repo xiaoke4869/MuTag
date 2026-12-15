@@ -133,7 +133,9 @@ func (a *App) OpenWindow() {
 		win := mygo.NewWindow(opts)
 		a.desktop.install(win)
 
+		updateMenu := a.installPlayback(win)
 		player.SetEmitter(a.Player, func(state domain.PlayerState) {
+			updateMenu()
 			_ = playerEvent.Emit(win, state)
 		})
 		scan.SetEmitter(a.Scan, func(event domain.ScanEvent) {

@@ -36,4 +36,10 @@ test("lyric writes never include draft fields or cover and only replace selected
   assert.equal(lyricPatch("a", original, "old", both).sidecarOnly, true);
   assert.equal(lyricPatch("a", original, "old lrc", both).writeSidecar, false);
   assert.equal(lyricPatch("a", original, text, { embed: false, external: false }).lyrics, "");
+  const existing = { ...original, embedded: text };
+  assert.equal(lyricPatch("a", existing, text, { embed: true, external: false }).lyrics, "");
+  const refresh = lyricPatch("a", existing, text, { embed: true, external: false }, true);
+  assert.equal(refresh.lyrics, text);
+  assert.equal(refresh.writeSidecar, false);
+  assert.equal(lyricPatch("a", existing, text, { embed: false, external: true }, true).sidecarOnly, true);
 });

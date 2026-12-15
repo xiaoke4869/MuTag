@@ -218,7 +218,17 @@ type ProviderSetting struct {
 	BaseURL string `json:"baseUrl"`
 }
 
+type MenuBarSettings struct {
+	Enabled     bool   `json:"enabled"`
+	Mode        string `json:"mode"`
+	Width       int    `json:"width"`
+	Translation bool   `json:"translation"`
+	HidePaused  bool   `json:"hidePaused"`
+	TitleOnly   bool   `json:"titleOnly"`
+}
+
 type AppSettings struct {
+	MenuBar        MenuBarSettings   `json:"menuBar"`
 	Providers      []ProviderSetting `json:"providers"`
 	WritePolicy    string            `json:"writePolicy"`
 	ID3Version     string            `json:"id3Version"`

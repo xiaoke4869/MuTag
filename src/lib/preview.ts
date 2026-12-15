@@ -46,6 +46,7 @@ const initial: PreviewTrack[] = [
 ];
 let tracks = initial;
 let settings: AppSettings = {
+  menuBar: { enabled: false, mode: "both", width: 200, translation: false, hidePaused: false, titleOnly: false },
   providers: [
     { id: "musicbrainz", name: "MusicBrainz", enabled: true, apiKey: "", baseUrl: "https://musicbrainz.org/ws/2" },
     { id: "coverart", name: "Cover Art Archive", enabled: true, apiKey: "", baseUrl: "https://coverartarchive.org" },

@@ -13,9 +13,10 @@ import (
 )
 
 type SettingsService struct {
-	mu   sync.RWMutex
-	path string
-	cur  domain.AppSettings
+	mu           sync.RWMutex
+	path         string
+	cur          domain.AppSettings
+	onMenuChange func()
 }
 
 func New(userDataDir string) *SettingsService {
@@ -43,9 +44,28 @@ func downloadDir(dir string) (string, error) {
 	return filepath.Clean(dir), nil
 }
 
+func normalizeMenuBar(m domain.MenuBarSettings) domain.MenuBarSettings {
+	if m.Mode != "lyrics" && m.Mode != "controls" {
+		m.Mode = "both"
+	}
+	if m.Width == 0 {
+		m.Width = 200
+	}
+	m.Width = min(360, max(100, m.Width))
+	return m
+}
+
+// OnMenuChange registers a nonblocking wake-up for the native status item.
+func OnMenuChange(s *SettingsService, wake func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onMenuChange = wake
+}
+
 func defaults() domain.AppSettings {
 	dir, _ := downloadDir("")
 	return domain.AppSettings{
+		MenuBar:     normalizeMenuBar(domain.MenuBarSettings{}),
 		DownloadDir: dir,
 		Providers: []domain.ProviderSetting{
 			{ID: "musicbrainz", Name: "MusicBrainz", Enabled: true, BaseURL: "https://musicbrainz.org/ws/2"},
@@ -79,6 +99,7 @@ func (s *SettingsService) load() {
 				loaded.Providers = append(loaded.Providers, p)
 			}
 		}
+		loaded.MenuBar = normalizeMenuBar(loaded.MenuBar)
 		s.cur = loaded
 	}
 }
@@ -104,6 +125,7 @@ func (s *SettingsService) Save(next domain.AppSettings) error {
 	if err != nil {
 		return err
 	}
+	next.MenuBar = normalizeMenuBar(next.MenuBar)
 	next.DownloadDir = dir
 	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
@@ -116,6 +138,10 @@ func (s *SettingsService) Save(next domain.AppSettings) error {
 		return err
 	}
 	next.Providers = slices.Clone(next.Providers)
+	changed := next.MenuBar != s.cur.MenuBar
 	s.cur = next
+	if changed && s.onMenuChange != nil {
+		s.onMenuChange()
+	}
 	return nil
 }

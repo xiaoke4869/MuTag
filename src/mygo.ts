@@ -13,6 +13,7 @@ export interface Album {
 }
 
 export interface AppSettings {
+  menuBar: MenuBarSettings;
   providers: ProviderSetting[];
   writePolicy: string;
   id3Version: string;
@@ -85,6 +86,15 @@ export interface LyricCandidate {
 export interface LyricSearch {
   items: LyricCandidate[];
   warnings: string[];
+}
+
+export interface MenuBarSettings {
+  enabled: boolean;
+  mode: string;
+  width: number;
+  translation: boolean;
+  hidePaused: boolean;
+  titleOnly: boolean;
 }
 
 export interface MusicPage {

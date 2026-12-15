@@ -52,7 +52,11 @@ temporary file and passes it as `coverFile`; Rust never fetches the network.
   exists.
 - Cover art is embedded directly in the audio file. With `writeSidecar=true`,
   only timed lyrics are saved alongside the audio as `<stem>.lrc`.
-- `id3Version="2.3"` writes ID3v2.3; anything else uses lofty's default (v2.4).
+- MP3 stores the original lyric text in USLT. Timed text also produces a
+  millisecond SYLT frame with the descriptor `MuTag`. Plain text removes
+  that frame while preserving SYLT frames from other tools. The writer
+  checks the saved text and the generated SYLT payload after reopening.
+- `id3Version="2.4"` selects ID3v2.4. The default is ID3v2.3.
 - Unknown frames are preserved because the existing tag is modified in place.
 - Snapshot/restore is a logical snapshot of known fields and the front cover.
   It is kept in memory by `TagsService` for undo; persistent batch undo still

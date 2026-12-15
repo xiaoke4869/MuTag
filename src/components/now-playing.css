@@ -1,9 +1,9 @@
-.player-compact { display:contents }
+.player-compact,.player-compact .player-bar-area { display:contents }
 .cover-toggle { flex:none; display:grid; place-items:center; border-radius:7px; cursor:pointer }
 .cover-toggle:hover:not(:disabled) .cover { filter:brightness(1.1) }
 .player-expanded {
   position:fixed; inset:0; z-index:12; display:flex; flex-direction:column;
-  isolation:isolate; overflow:hidden; background:#181822; color:white; --focus:#fff;
+  isolation:isolate; overflow:clip; color:white; --focus:#fff;
 }
 .now-playing {
   flex:1; min-height:0; display:flex; flex-direction:column;
@@ -12,7 +12,8 @@
 }
 .player-backdrop {
   position:absolute; inset:0; z-index:-1; overflow:hidden; pointer-events:none;
-  background:#181925; transition:background-color 1.2s;
+  background:#181925; opacity:var(--player-opacity,0);
+  transition:background-color 1.2s,opacity .3s ease;
 }
 .player-backdrop i {
   position:absolute; border-radius:48%; width:82%; height:102%; left:-15%; top:-26%;
@@ -43,15 +44,31 @@
   display:grid; flex:1; min-height:0; width:min(83vw,1420px); margin:auto;
   grid-template-columns:min(33vw,54dvh,550px) minmax(0,1fr); gap:min(9vw,150px);
   grid-template-rows:minmax(0,1fr); align-items:center;
-  padding-bottom:3dvh; animation:show-album .36s ease-out;
+  padding-bottom:3dvh;
   --verse:clamp(1.65rem,2.55vw,3.25rem);
 }
-@keyframes show-album { from { opacity:0; transform:translateY(24px) } }
+/* Keep the artwork independent of the pause scale and track changes. */
+.now-art { position:relative; z-index:1; pointer-events:none; transform:var(--album-origin,none) }
+.now-playing[data-open] .now-art { transition:transform .38s cubic-bezier(.22,.8,.23,1) }
+.now-playing[data-open=true] .now-art { transform:none }
+.now-playing[data-open=false] .now-art { transition-duration:.3s }
+.now-playing[data-open=true] { --player-opacity:1 }
+.now-toolbar,.now-info,.now-stage > :not(.now-album) {
+  opacity:var(--player-opacity,0); transition:opacity .18s ease;
+}
+.now-playing[data-open=true] :is(.now-toolbar,.now-info,.now-stage > :not(.now-album)) {
+  transition-delay:.1s;
+}
 .now-album { min-width:0; padding-left:1vw }
 .now-album .cover {
   display:grid; width:100%; border-radius:4%; background:#ffffff12; color:#fffa;
-  box-shadow:0 20px 55px #08071440,0 4px 12px #0001; animation:show-album .35s ease-out;
+  box-shadow:0 20px 55px #08071440,0 4px 12px #0001;
+  transition:scale .38s cubic-bezier(.2,.8,.25,1),opacity .35s ease-out,translate .35s ease-out;
 }
+@starting-style {
+  .now-playing[data-open=true] .now-album .cover { opacity:0; translate:0 24px }
+}
+.player-expanded[data-paused] .now-album .cover { scale:.86 }
 .now-album .cover img { min-width:0; min-height:0 }
 .now-info { margin-top:clamp(14px,2.7vh,30px); line-height:1.35 }
 .now-info h2 { font-size:clamp(1.5rem,2.1vw,2.7rem); letter-spacing:-.025em; font-weight:650 }
@@ -130,9 +147,23 @@
   -webkit-user-select:text; user-select:text;
 }
 .lyrics-message { text-align:center; font-size:calc(var(--verse) * .8); font-weight:600; color:#fffd }
+/* Keep the hover target in place while the controls slide off screen. */
+.player-expanded .player-bar-area { flex:none; background:#181822; transition:background-color .1s ease }
+.now-playing[data-open=true] + .player-bar-area { background:transparent; transition-delay:.25s }
 .player-expanded .player-bar {
-  flex:none; background:#11111a26; border-color:#ffffff1c; min-height:78px;
+  background:#11111a26; border-color:#ffffff1c; min-height:78px;
+  transition:transform .26s ease-out var(--hide-delay,0s);
   --button:white; --text:white; --soft:#fffffff2; --muted:#fffc; --edge:#fff3; --hover:#fff2;
+}
+@media (any-hover:hover) {
+  .player-expanded:has(.now-toolbar[data-fullscreen])
+  .player-bar-area:not(:hover,:active,:has(:focus-visible,.player-error)) .player-bar {
+    transform:translateY(100%);
+    --hide-delay:1s;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  .player-expanded .player-bar { transition:transform 0s var(--hide-delay,0s)!important }
 }
 .player-expanded .player-bar .icon-button { cursor:pointer }
 .player-expanded .player-controls { gap:10px }
@@ -150,7 +181,8 @@
 @media (max-width:680px) and (orientation:portrait) {
   .now-stage { grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr); gap:1.5vh; padding:1vh 0; --verse:clamp(1.45rem,5.6vw,2.2rem) }
   .now-album { padding:0; display:flex; align-items:center; gap:18px }
-  .now-album .cover { width:min(26vw,15dvh); border-radius:9% }
+  .now-art { flex:none; width:min(26vw,15dvh) }
+  .now-album .cover { border-radius:9% }
   .now-info { margin:0; min-width:0 }
 }
 @media (max-height:520px) {

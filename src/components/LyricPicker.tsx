@@ -42,11 +42,13 @@ export function useLyrics(id: string, original: TagSet, settings: AppSettings, v
   });
   const text = chosen?.text || (row && !row.instrumental ? row.text || full.data || "" : "");
   const timed = useMemo(() => timedLyrics(text), [text]);
-  const embed = (draft?.embed ?? (!!row && !saved)) && !!text && text !== original.embedded;
-  const external = timed && (draft?.external ?? (!saved && !!row && settings.writeLrc && !original.hasSidecar)) && text !== original.sidecar;
-  const patch = lyricPatch(id, original, text, { embed, external });
+  const rewrite = selection === "embedded" && timed && original.format.toUpperCase() === "MP3";
+  const embed = (draft?.embed ?? (!!row && !saved)) && !!text && (rewrite || text !== original.embedded);
+  const defaultLrc = settings.writeLrc && !original.hasSidecar;
+  const external = timed && (draft?.external ?? (!saved && !!row && defaultLrc)) && text !== original.sidecar;
+  const patch = lyricPatch(id, original, text, { embed, external }, rewrite);
   const label = row ? sourceName(row.provider) : chosen?.name ?? "";
-  return { rows, online, full, row, local, text, timed, label, patch, available: !!sources.length,
+  return { rows, online, full, row, local, text, timed, rewrite, defaultLrc, label, patch, available: !!sources.length,
     state: { selection, embed, external, file: draft?.file } };
 }
 
@@ -66,7 +68,8 @@ export function LyricPicker({ picker, track, rows, values, coverUrl, audio, orig
   function choose(selection: string) {
     setError("");
     const local = picker.local.find(c => c.id === selection);
-    change({ ...state, selection, embed: !local || selection === "file", external: local ? false : state.external });
+    change({ ...state, selection, embed: !local || selection === "file",
+      external: local && selection !== "file" ? false : picker.defaultLrc });
     list.current?.closest(".edit-scroll")?.scrollTo(0, 0);
   }
   async function load(f?: File) {
@@ -80,7 +83,7 @@ export function LyricPicker({ picker, track, rows, values, coverUrl, audio, orig
       if (!body.trim() || body.includes("\0")) throw Error("请导入有效的 LRC 或 TXT 文件");
       if (!input.current) return;
       setError("");
-      change({ ...state, selection: "file", file: { name: f.name, text: body }, embed: true });
+      change({ ...state, selection: "file", file: { name: f.name, text: body }, embed: true, external: picker.defaultLrc });
       list.current?.closest(".edit-scroll")?.scrollTo(0, 0);
     } catch (e) { setError(String(e)); }
   }
@@ -119,8 +122,8 @@ export function LyricPicker({ picker, track, rows, values, coverUrl, audio, orig
         {!!picker.local.length && <small className="local-caption">本地歌词</small>}
         {picker.local.map(c => version(c.id, c.name, timedLyrics(c.text) ? "逐行 LRC" : "纯文本"))}
         <div className="lyric-destinations">
-          <label><input type="checkbox" checked={state.embed} disabled={!text || text === original.embedded}
-            onChange={e => change({ ...state, embed: e.target.checked })} />写入内嵌歌词</label>
+          <label><input type="checkbox" checked={state.embed} disabled={!text || (!picker.rewrite && text === original.embedded)}
+            onChange={e => change({ ...state, embed: e.target.checked })} />{picker.rewrite ? "重写内嵌同步歌词" : "写入内嵌歌词"}</label>
           <label><input type="checkbox" checked={state.external} disabled={!timed || text === original.sidecar}
             onChange={e => change({ ...state, external: e.target.checked })} />{original.hasSidecar ? "替换同名 LRC" : "另存同名 LRC"}</label>
         </div>

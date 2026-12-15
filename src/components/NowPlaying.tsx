@@ -17,6 +17,9 @@ type Props = {
   position: number;
   playing: boolean;
   close: () => void;
+  thumbnail?: { left: number; bottom: number; width: number };
+  closing: boolean;
+  setExpanded: (open: boolean) => void;
   seek?: (seconds: number) => void;
 };
 
@@ -103,7 +106,7 @@ function FullScreenControls({ close }: Pick<Props, "close">) {
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [close, full]);
-  return <div className="now-toolbar">
+  return <div className="now-toolbar" data-fullscreen={full || undefined}>
     <IconButton title="收起播放器" onClick={close}><ChevronDown size={25} /></IconButton>
     {error && <span role="alert">无法切换全屏</span>}
     {(nativeDesktop || document.fullscreenEnabled) &&
@@ -188,16 +191,38 @@ function Lyrics({ id, tags, position, playing, seek }: Pick<Props, "id" | "tags"
   return <div className="lyrics-message" role="status">{tags.isPending ? "正在读取歌词…" : tags.isError ? "歌词读取失败" : "暂无歌词"}</div>;
 }
 
-export function NowPlaying({ track, coverUrl, close, ...props }: Props) {
+export function NowPlaying({ track, coverUrl, close, thumbnail, closing, setExpanded, ...props }: Props) {
   const region = useRef<HTMLElement>(null);
+  const artwork = useRef<HTMLDivElement>(null);
   const [lyricAlignment] = useLyricAlignment();
-  useEffect(() => { region.current?.focus({ preventScroll: true }); }, []);
-  return <section ref={region} className="now-playing" tabIndex={-1} aria-label="播放与歌词">
+  useEffect(() => { if (!closing) region.current?.focus({ preventScroll: true }); }, [closing]);
+  useLayoutEffect(() => {
+    const panel = region.current!;
+    const art = artwork.current!;
+    // A reversal must reuse the original endpoints, not the moving artwork's bounds.
+    if (thumbnail && !art.getAnimations().length) {
+      const large = art.getBoundingClientRect();
+      const x = thumbnail.left + thumbnail.width / 2 - (large.left + large.width / 2);
+      const y = window.innerHeight - thumbnail.bottom - thumbnail.width / 2 - (large.top + large.height / 2);
+      art.style.setProperty("--album-origin", `translate(${x}px,${y}px) scale(${thumbnail.width / large.width})`);
+      if (!closing) art.getBoundingClientRect(); // Commit the initial transform before transitioning.
+    }
+    panel.dataset.open = String(!closing);
+    if (!closing) return;
+
+    const motion = art.getAnimations()[0];
+    if (!motion) { setExpanded(false); return; }
+    let active = true;
+    const finish = () => { if (active) setExpanded(false); };
+    motion.finished.then(finish, finish);
+    return () => { active = false; };
+  }, [closing, setExpanded, thumbnail]);
+  return <section ref={region} inert={closing} className="now-playing" tabIndex={-1} aria-label="播放与歌词">
     <Backdrop url={coverUrl} />
     <FullScreenControls close={close} />
     <div className="now-stage" style={{ "--lyric-align": lyricAlignment } as CSSProperties}>
       <div className="now-album">
-        <Cover key={coverUrl} track={{ ...track, coverUrl }} />
+        <div className="now-art" ref={artwork}><Cover key={coverUrl} track={{ ...track, coverUrl }} /></div>
         <div className="now-info">
           <h2>{track.title || "未命名"}</h2>
           <div>{track.artist || "未知艺术家"}{track.album && track.album !== track.title && " · " + track.album}</div>

@@ -12,6 +12,9 @@
 //! the file's primary tag in place, so frames and fields this crate does not
 //! understand are preserved by `lofty`.
 
+mod lyrics;
+use lofty::id3::v2::Id3v2Tag;
+use lyrics::has_timing;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -73,6 +76,15 @@ struct CoverSnapshot {
 struct TagSnapshot {
     tag: TagSet,
     cover: Option<CoverSnapshot>,
+    synced: String,
+    uslt: Option<Vec<LyricSnapshot>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LyricSnapshot {
+    language: [u8; 3],
+    description: String,
+    text: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -304,15 +316,6 @@ fn apply_patch_to_tag(tag: &mut Tag, patch: &TagPatch) {
         }
     }
 
-    let lyrics = if !patch.lyrics.trim().is_empty() {
-        Some(patch.lyrics.as_str())
-    } else {
-        patch.fields.get("lyrics").map(String::as_str)
-    };
-    if let Some(value) = lyrics {
-        set_text_if_allowed(tag, ItemKey::Lyrics, value, patch.overwrite);
-    }
-
     if patch.overwrite {
         if patch.fields.get("trackNo").is_some_and(String::is_empty) {
             tag.remove_track();
@@ -427,6 +430,39 @@ fn write_options(patch: &TagPatch) -> WriteOptions {
     WriteOptions::default().use_id3v23(patch.id3_version.trim() != "2.4")
 }
 
+// Save MP3 via the typed tag. The generic writer resets USLT languages
+// to XXX and does not expose binary SYLT frames for replacement.
+fn save_tags(
+    mut tagged: TaggedFile,
+    path: &Path,
+    options: WriteOptions,
+    synced: Option<Option<&[u8]>>,
+) -> Result<(), NativeError> {
+    let result = if tagged.file_type() == FileType::Mpeg {
+        let tag = tagged
+            .remove(TagType::Id3v2)
+            .ok_or_else(|| NativeError::new("write", "缺少 ID3v2 标签"))?;
+        let mut id3 = Id3v2Tag::from(tag);
+        if let Some(data) = synced {
+            lyrics::replace(&mut id3, data);
+        }
+        id3.save_to_path(path, options)
+    } else {
+        tagged.save_to_path(path, options)
+    };
+    result.map_err(|err| NativeError::new("write", err.to_string()))
+}
+
+fn set_mp3_lyrics(tag: &mut Tag, value: &str, language: [u8; 3]) {
+    if value.trim().is_empty() {
+        tag.remove_key(&ItemKey::Lyrics);
+    } else {
+        let mut item = TagItem::new(ItemKey::Lyrics, ItemValue::Text(value.to_owned()));
+        item.set_lang(language);
+        tag.insert(item);
+    }
+}
+
 fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
     let cover_bytes = if patch.cover_file.trim().is_empty() {
         None
@@ -439,12 +475,44 @@ fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
 
     let mut tagged = open_tagged(path)?;
     ensure_primary_tag(&mut tagged);
+    let mp3 = tagged.file_type() == FileType::Mpeg;
     let mut cover_written = false;
+    let expected;
+    let mut synced = None;
     {
         let tag = tagged
             .primary_tag_mut()
             .ok_or_else(|| NativeError::new("write", "file has no writable primary tag"))?;
         apply_patch_to_tag(tag, patch);
+        let requested = if patch.lyrics.trim().is_empty() {
+            patch.fields.get("lyrics").map(String::as_str)
+        } else {
+            Some(patch.lyrics.as_str())
+        };
+        expected = requested
+            .filter(|v| {
+                patch.overwrite
+                    || (!v.trim().is_empty() && text(tag, &ItemKey::Lyrics).trim().is_empty())
+            })
+            .map(|v| if v.trim().is_empty() { "" } else { v });
+        if let Some(value) = expected {
+            if mp3 {
+                let lang = tag
+                    .get(&ItemKey::Lyrics)
+                    .map(|item| *item.lang())
+                    .filter(|lang| lang != b"XXX" && lang.iter().all(u8::is_ascii_alphabetic))
+                    .unwrap_or(*b"und");
+                // Rebuilding SYLT for an existing LRC must preserve other USLT translations.
+                if tag.get_items(&ItemKey::Lyrics).count() <= 1
+                    || tag.get_string(&ItemKey::Lyrics) != Some(value)
+                {
+                    set_mp3_lyrics(tag, value, lang);
+                }
+                synced = Some(lyrics::encode(value, lang)?);
+            } else {
+                set_text(tag, ItemKey::Lyrics, value);
+            }
+        }
         if let Some(data) = cover_bytes.as_deref() {
             cover_written = apply_cover(tag, data, patch.overwrite);
         }
@@ -461,11 +529,14 @@ fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
         }
     }
 
-    tagged
-        .save_to_path(path, write_options(patch))
-        .map_err(|err| NativeError::new("write", err.to_string()))?;
+    save_tags(
+        tagged,
+        path,
+        write_options(patch),
+        synced.as_ref().map(|s| s.as_deref()),
+    )?;
 
-    let saved = open_tagged(path)?;
+    let mut saved = open_tagged(path)?;
     if cover_written
         && readable_tag(&saved)
             .and_then(front_cover)
@@ -475,28 +546,20 @@ fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
         return Err(NativeError::new("cover", "无法在歌曲文件中读回写入的封面"));
     }
     let set = tagset_from_tagged(path, &saved);
+    if expected.is_some_and(|value| set.lyrics != value) {
+        return Err(NativeError::new("lyrics", "无法在歌曲文件中读回写入的歌词"));
+    }
+    if let Some(data) = synced {
+        let id3 = saved.remove(TagType::Id3v2).map(Id3v2Tag::from);
+        if id3.as_ref().and_then(lyrics::current) != data.as_deref() {
+            return Err(NativeError::new("lyrics", "同步歌词回读校验失败"));
+        }
+    }
     if patch.write_sidecar && has_timing(&patch.lyrics) && set.lyrics == patch.lyrics {
         std::fs::write(path.with_extension("lrc"), &patch.lyrics)
             .map_err(|err| NativeError::new("sidecar", err.to_string()))?;
     }
     Ok(set)
-}
-
-fn has_timing(lyrics: &str) -> bool {
-    lyrics.lines().any(|line| {
-        let mut rest = line.trim_start();
-        while let Some((stamp, tail)) = rest.strip_prefix('[').and_then(|v| v.split_once(']')) {
-            if let Some((mins, secs)) = stamp.split_once(':') {
-                if let (Ok(m), Ok(s)) = (mins.parse::<u32>(), secs.parse::<f64>()) {
-                    if (0.0..60.0).contains(&s) && (m > 0 || s > 0.0) {
-                        return true;
-                    }
-                }
-            }
-            rest = tail;
-        }
-        false
-    })
 }
 
 fn snapshot(path: &Path) -> Result<TagSnapshot, NativeError> {
@@ -505,7 +568,33 @@ fn snapshot(path: &Path) -> Result<TagSnapshot, NativeError> {
     let cover = tag.and_then(front_cover).map(|picture| CoverSnapshot {
         data: BASE64.encode(picture.data()),
     });
+    let uslt = if tagged.file_type() == FileType::Mpeg {
+        Some(
+            tag.into_iter()
+                .flat_map(|t| t.get_items(&ItemKey::Lyrics))
+                .map(|item| LyricSnapshot {
+                    language: *item.lang(),
+                    description: item.description().to_owned(),
+                    text: item.value().text().unwrap_or_default().to_owned(),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let synced = if tagged.file_type() == FileType::Mpeg {
+        tagged
+            .primary_tag()
+            .cloned()
+            .map(Id3v2Tag::from)
+            .and_then(|id3| lyrics::current(&id3).map(|data| BASE64.encode(data)))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok(TagSnapshot {
+        uslt,
+        synced,
         tag: tagset_from_tagged(path, &tagged),
         cover,
     })
@@ -526,20 +615,33 @@ fn restore(path: &Path, snapshot_json: &str) -> Result<TagSet, NativeError> {
 
     let mut tagged = open_tagged(path)?;
     ensure_primary_tag(&mut tagged);
+    let synced = lyrics::decode_snapshot(&snapshot.synced)?;
     {
         let tag = tagged
             .primary_tag_mut()
             .ok_or_else(|| NativeError::new("restore", "file has no writable primary tag"))?;
         apply_tagset(tag, &snapshot.tag);
+        if let Some(items) = snapshot.uslt {
+            tag.remove_key(&ItemKey::Lyrics);
+            for saved in items {
+                let mut item = TagItem::new(ItemKey::Lyrics, ItemValue::Text(saved.text));
+                item.set_lang(saved.language);
+                item.set_description(saved.description);
+                tag.push(item);
+            }
+        }
         match cover.as_deref() {
             Some(data) => replace_cover(tag, data),
             None => remove_cover(tag),
         }
     }
 
-    tagged
-        .save_to_path(path, WriteOptions::default())
-        .map_err(|err| NativeError::new("restore", err.to_string()))?;
+    save_tags(
+        tagged,
+        path,
+        WriteOptions::default(),
+        Some(synced.as_deref()),
+    )?;
 
     read_tagset(path)
 }

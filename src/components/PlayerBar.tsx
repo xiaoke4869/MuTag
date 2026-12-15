@@ -51,11 +51,22 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
     enabled: !!trackId && (!!state?.trackId || expanded), retry: false, gcTime: 0,
   });
   const toggleCover = useRef<HTMLButtonElement>(null);
+  const [thumbnail, setThumbnail] = useState<{ left: number; bottom: number; width: number }>();
+  const [closing, setClosing] = useState(false);
   useEffect(() => {
     if (expanded && !track) setExpanded(false);
   }, [expanded, track, setExpanded]);
+  function openPlayer() {
+    // The compact bar sits above the navigation on narrow screens.
+    if (!expanded) {
+      const { left, bottom, width } = toggleCover.current!.querySelector(".cover")!.getBoundingClientRect();
+      setThumbnail({ left, bottom: window.innerHeight - bottom, width });
+    }
+    setClosing(false);
+    setExpanded(true);
+  }
   function closePlayer() {
-    setExpanded(false);
+    setClosing(true);
     toggleCover.current?.focus({ preventScroll: true });
   }
   const refresh = () => client.invalidateQueries({ queryKey: ["player"] });
@@ -79,59 +90,67 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
   const vol = state?.volume ?? 0.8;
   const disabled = !!query.error || !track || control.isPending;
   useCommand(action => {
+    if (action === "now-playing" && track) openPlayer();
     if (action === "play" && !disabled) control.mutate("toggle");
     if (action === "queue") setQueueOpen(true);
-    if (expanded && ["search", "scan", "downloads", "songs", "albums", "artists", "inspector", "settings"].includes(action)) closePlayer();
+    if (expanded && ["search", "scan", "downloads", "songs", "albums", "artists", "inspector", "settings"].includes(action)) {
+      setExpanded(false);
+      toggleCover.current?.focus({ preventScroll: true });
+    }
   });
   function mute() {
     if (vol > 0) { priorVolume.current = vol; volume.mutate(0); }
     else volume.mutate(priorVolume.current);
   }
 
-  const label = expanded ? "收起播放界面" : "展开播放与歌词";
-  return <div className={expanded ? "player-expanded" : "player-compact"}>
+  const visible = expanded && !closing;
+  const label = visible ? "收起播放界面" : "展开播放与歌词";
+  return <div className={expanded ? "player-expanded" : "player-compact"} data-paused={state?.status === "paused" || undefined}>
     {expanded && track && <NowPlaying id={trackId} track={track} coverUrl={coverUrl} tags={tags}
       position={position} playing={playing} close={closePlayer}
+      thumbnail={thumbnail} closing={closing} setExpanded={setExpanded}
       seek={state?.trackId && duration ? seek.mutate : undefined} />}
-    <footer className="player-bar" aria-label="播放器">
-      {(error || query.error) && <div className="player-error banner error" role="alert">
-        {error || "播放器连接失败"}<IconButton title="关闭播放错误" onClick={() => { setError(""); void refresh(); }}><X size={16} /></IconButton>
-      </div>}
-      <div className="player-track">
-        <button ref={toggleCover} className="cover-toggle" type="button" title={label} aria-label={label}
-          aria-expanded={expanded} disabled={!track} onClick={() => expanded ? closePlayer() : setExpanded(true)}>
-          <Cover track={{ coverUrl, title: track?.title || "" }} />
-        </button>
-        <div>{track ? <strong>{track.title || "未命名"}</strong>
-          : <strong>暂无歌曲</strong>}
-          <span>{track ? track.artist || "未知艺术家" : "请先添加音乐"}</span>
+    <div className="player-bar-area">
+      <footer className="player-bar" aria-label="播放器">
+        {(error || query.error) && <div className="player-error banner error" role="alert">
+          {error || "播放器连接失败"}<IconButton title="关闭播放错误" onClick={() => { setError(""); void refresh(); }}><X size={16} /></IconButton>
+        </div>}
+        <div className="player-track">
+          <button ref={toggleCover} className="cover-toggle" type="button" title={label} aria-label={label}
+            aria-expanded={visible} disabled={!track} onClick={visible ? closePlayer : openPlayer}>
+            <Cover track={{ coverUrl, title: track?.title || "" }} />
+          </button>
+          <div>{track ? <strong>{track.title || "未命名"}</strong>
+            : <strong>暂无歌曲</strong>}
+            <span>{track ? track.artist || "未知艺术家" : "请先添加音乐"}</span>
+          </div>
         </div>
-      </div>
-      <div className="player-center">
-        <div className="player-controls">
-          <IconButton title="上一首" disabled={disabled} onClick={() => control.mutate("prev")}><SkipBack size={18} fill="currentColor" /></IconButton>
-          <IconButton title={playing ? "暂停" : "播放"} className="play-toggle" disabled={disabled} onClick={() => control.mutate("toggle")}>
-            {playing ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+        <div className="player-center">
+          <div className="player-controls">
+            <IconButton title="上一首" disabled={disabled} onClick={() => control.mutate("prev")}><SkipBack size={18} fill="currentColor" /></IconButton>
+            <IconButton title={playing ? "暂停" : "播放"} className="play-toggle" disabled={disabled} onClick={() => control.mutate("toggle")}>
+              {playing ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+            </IconButton>
+            <IconButton title="下一首" disabled={disabled} onClick={() => control.mutate("next")}><SkipForward size={18} fill="currentColor" /></IconButton>
+          </div>
+          <div className="player-progress">
+            <span>{formatTime(position)}</span>
+            <Slider key={state?.trackId} title="播放进度" value={position} max={duration} step={0.1}
+              disabled={!state?.trackId || !duration} commit={seek.mutate} />
+            <span>{formatTime(duration)}</span>
+          </div>
+        </div>
+        <div className="player-end">
+          <IconButton title={vol ? "静音" : "取消静音"} onClick={mute} disabled={!!query.error}>
+            {vol ? <Volume2 size={19} /> : <VolumeX size={19} />}
           </IconButton>
-          <IconButton title="下一首" disabled={disabled} onClick={() => control.mutate("next")}><SkipForward size={18} fill="currentColor" /></IconButton>
+          <Slider title="音量" value={vol} max={1} step={0.01} commit={volume.mutate} disabled={!!query.error} />
+          <span className="player-divider" />
+          <IconButton title="播放队列" aria-expanded={queueOpen} onClick={() => setQueueOpen(true)}><ListMusic size={21} /></IconButton>
+          <small>{state?.queueLength || queue.length}</small>
         </div>
-        <div className="player-progress">
-          <span>{formatTime(position)}</span>
-          <Slider key={state?.trackId} title="播放进度" value={position} max={duration} step={0.1}
-            disabled={!state?.trackId || !duration} commit={seek.mutate} />
-          <span>{formatTime(duration)}</span>
-        </div>
-      </div>
-      <div className="player-end">
-        <IconButton title={vol ? "静音" : "取消静音"} onClick={mute} disabled={!!query.error}>
-          {vol ? <Volume2 size={19} /> : <VolumeX size={19} />}
-        </IconButton>
-        <Slider title="音量" value={vol} max={1} step={0.01} commit={volume.mutate} disabled={!!query.error} />
-        <span className="player-divider" />
-        <IconButton title="播放队列" aria-expanded={queueOpen} onClick={() => setQueueOpen(true)}><ListMusic size={21} /></IconButton>
-        <small>{state?.queueLength || queue.length}</small>
-      </div>
-    </footer>
+      </footer>
+    </div>
     {queueOpen && <Modal className="queue-dialog" title={"播放队列 · " + queue.length} close={() => setQueueOpen(false)}>
       <Queue tracks={tracks} ids={queue} current={state?.trackId} playing={playing} />
     </Modal>}

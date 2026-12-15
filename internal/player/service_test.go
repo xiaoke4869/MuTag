@@ -1,6 +1,7 @@
 package player
 
 import (
+	"bytes"
 	"math"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 
 	"mutag/internal/domain"
@@ -74,6 +76,13 @@ func TestWriteDuringPlayback(t *testing.T) {
 				CoverURL: "../../public/afterglow.jpg", Lyrics: "[00:01]first line", Overwrite: true})
 			p.onEnd(old) // stale callback after the write
 			after := p.State()
+			want, err := os.ReadFile("../../public/afterglow.jpg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info, ok := mygo.NowPlaying.Info(); !ok || !bytes.Equal(info.Artwork, want) {
+				t.Fatal("system media controls did not receive the embedded cover")
+			}
 			if stream() == old || after.TrackID != "a" || after.Title != "edited" || after.QueueIndex != 0 ||
 				after.QueueLength != 2 || after.Status != "playing" || after.Volume != 0 || math.Abs(after.Position-before.Position) > 0.5 {
 				t.Fatalf("unexpected state after write: %+v -> %+v", before, after)
@@ -104,6 +113,9 @@ func TestWriteDuringPlayback(t *testing.T) {
 				p.Resume(ctx)
 				for start := time.Now(); time.Since(start) < 6*time.Second; time.Sleep(25 * time.Millisecond) {
 					if got := p.State(); got.TrackID == "b" {
+						if info, _ := mygo.NowPlaying.Info(); len(info.Artwork) != 0 {
+							t.Fatal("previous track artwork leaked into the next track")
+						}
 						if time.Since(start) < 2*time.Second || got.QueueIndex != 1 || got.Status != "playing" {
 							t.Fatalf("unexpected advance: %+v", got)
 						}

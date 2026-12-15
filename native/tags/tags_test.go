@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -129,5 +131,70 @@ func TestCover(t *testing.T) {
 	}
 	if url, err := Cover(path); err != nil || url != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(data) {
 		t.Fatalf("unexpected embedded cover: %q, %v", url, err)
+	}
+}
+
+func TestMP3LyricFrames(t *testing.T) {
+	if err := Available(); err != nil {
+		t.Skip(err)
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip(err)
+	}
+	for _, version := range []string{"2.3", "2.4"} {
+		t.Run(version, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "lyrics.mp3")
+			if out, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", path).CombinedOutput(); err != nil {
+				t.Fatal(err, string(out))
+			}
+			check := func(want string, timed bool) {
+				t.Helper()
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantSync := 0
+				if timed {
+					wantSync = 1
+				}
+				if bytes.Count(raw, []byte("USLT")) != 1 || bytes.Count(raw, []byte("SYLT")) != wantSync {
+					t.Fatal("missing, stale or duplicate lyrics")
+				}
+				if timed && !bytes.Contains(raw, []byte("und\x02\x01")) {
+					t.Fatal("expected milliseconds and lyric content")
+				}
+				if got, err := Read(path); err != nil || got.Lyrics != want || got.Year != 2026 || got.TrackNo != 3 {
+					t.Fatalf("read back %+v, %v", got, err)
+				}
+			}
+			write := func(p Patch) {
+				t.Helper()
+				if p.Fields == nil {
+					p.Fields = map[string]string{}
+				}
+				p.ID3Version = version
+				if _, err := Write(path, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := "[00:00.15]第一行\n[00:01.00]second"
+			write(Patch{Fields: map[string]string{"year": "2026", "trackNo": "3"}, Lyrics: first})
+			check(first, true)
+			write(Patch{Lyrics: "skipped"})
+			write(Patch{Fields: map[string]string{"title": "edited"}, Overwrite: true})
+			check(first, true)
+			snapshot, err := Snapshot(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(Patch{Lyrics: "[00:01.10]new", Overwrite: true})
+			check("[00:01.10]new", true)
+			write(Patch{Lyrics: "plain", Overwrite: true})
+			check("plain", false)
+			if _, err := Restore(path, snapshot); err != nil {
+				t.Fatal(err)
+			}
+			check(first, true)
+		})
 	}
 }

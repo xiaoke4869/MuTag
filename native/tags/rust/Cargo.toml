@@ -1,0 +1,18 @@
+[package]
+name = "mygo-tags"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "mygo_tags"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+base64 = "0.22"
+lofty = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1

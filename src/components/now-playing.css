@@ -1,0 +1,165 @@
+.player-compact { display:contents }
+.cover-toggle { flex:none; display:grid; place-items:center; border-radius:7px; cursor:pointer }
+.cover-toggle:hover:not(:disabled) .cover { filter:brightness(1.1) }
+.player-expanded {
+  position:fixed; inset:0; z-index:12; display:flex; flex-direction:column;
+  isolation:isolate; overflow:hidden; background:#181822; color:white; --focus:#fff;
+}
+.now-playing {
+  flex:1; min-height:0; display:flex; flex-direction:column;
+  padding-top:env(safe-area-inset-top); outline:none;
+  -webkit-user-select:none; user-select:none;
+}
+.player-backdrop {
+  position:absolute; inset:0; z-index:-1; overflow:hidden; pointer-events:none;
+  background:#181925; transition:background-color 1.2s;
+}
+.player-backdrop i {
+  position:absolute; border-radius:48%; width:82%; height:102%; left:-15%; top:-26%;
+  filter:blur(10vmax); background-color:#8c5975; transition:background-color 1.4s;
+  animation:album-flow 17s ease-in-out infinite alternate;
+}
+.player-backdrop i:nth-child(2) {
+  background-color:#456690; left:36%; top:20%; animation-duration:21s; animation-direction:alternate-reverse;
+}
+.player-backdrop i:nth-child(3) {
+  background-color:#775380; left:10%; top:52%; width:68%; height:80%; animation-duration:13s; animation-delay:-6s;
+}
+.player-backdrop::after {
+  content:""; position:absolute; inset:0;
+  background:linear-gradient(110deg,#08081154,#090913a3 70%),linear-gradient(0deg,#08091470,transparent 45%);
+}
+@keyframes album-flow {
+  0% { transform:translate3d(-12%,8%,0) rotate(-20deg) }
+  50% { transform:translate3d(18%,-20%,0) rotate(50deg) scale(1.12) }
+  100% { transform:translate3d(44%,18%,0) rotate(130deg) }
+}
+.now-playing:focus-visible { outline:none }
+.now-toolbar { display:flex; align-items:center; justify-content:space-between; padding:12px 22px; --app-region:drag }
+.mac-window .now-toolbar { padding-left:86px }
+.now-toolbar .icon-button { width:44px; height:44px; border-radius:50%; color:#fffe; cursor:pointer }
+.now-toolbar .icon-button:hover:not(:disabled) { background:#ffffff18; color:white }
+.now-stage {
+  display:grid; flex:1; min-height:0; width:min(83vw,1420px); margin:auto;
+  grid-template-columns:min(33vw,54dvh,550px) minmax(0,1fr); gap:min(9vw,150px);
+  grid-template-rows:minmax(0,1fr); align-items:center;
+  padding-bottom:3dvh; animation:show-album .36s ease-out;
+  --verse:clamp(1.65rem,2.55vw,3.25rem);
+}
+@keyframes show-album { from { opacity:0; transform:translateY(24px) } }
+.now-album { min-width:0; padding-left:1vw }
+.now-album .cover {
+  display:grid; width:100%; border-radius:4%; background:#ffffff12; color:#fffa;
+  box-shadow:0 20px 55px #08071440,0 4px 12px #0001; animation:show-album .35s ease-out;
+}
+.now-album .cover img { min-width:0; min-height:0 }
+.now-info { margin-top:clamp(14px,2.7vh,30px); line-height:1.35 }
+.now-info h2 { font-size:clamp(1.5rem,2.1vw,2.7rem); letter-spacing:-.025em; font-weight:650 }
+.now-info div { margin-top:4px; color:#fffc; font-size:clamp(1.1rem,1.45vw,1.8rem) }
+.now-info > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.lyrics-window,.plain-lyrics {
+  align-self:stretch; min-height:0; position:relative; overflow:clip;
+  text-align:var(--lyric-align,center);
+  font-size:var(--verse); font-weight:650; line-height:1.38; white-space:pre-line; overflow-wrap:anywhere;
+  mask-image:linear-gradient(transparent,#000 17%,#000 83%,transparent);
+}
+.lyrics-window {
+  container-type:size;
+  mask-image:linear-gradient(transparent,#000 11%,#000 76%,transparent);
+  --glide:cubic-bezier(.2,.8,.22,1);
+  --movement:0s;
+}
+@supports (transition-timing-function:linear(0,1)) {
+  /* Critically damped step response, sampled over eight time constants. */
+  .lyrics-window {
+    --glide:linear(0,.062,.192,.338,.477,.596,.694,.771,.831,.877,.911,.937,.955,.969,.979,.986,.991,.994,.997,.999,1);
+  }
+}
+/* A single animated value keeps translation and mask sampling in the same frame. */
+@property --lyric-y {
+  syntax:"<length>";
+  inherits:true;
+  initial-value:0px;
+}
+.lyric-line[data-advance] { --movement:580ms var(--glide) var(--delay) }
+.lyric-line {
+  --row-top:calc(clamp(min(2.4em,28cqh),20cqh,4em) + var(--lyric-y,0px));
+  position:absolute; top:0; left:0; width:100%; text-align:inherit;
+  transform:translateY(var(--row-top));
+  display:grid; grid-template-columns:minmax(0,1fr); isolation:isolate;
+  font-size:calc(var(--verse) * 1.14); line-height:1.32;
+  white-space:inherit; color:white; cursor:pointer;
+  transition:--lyric-y var(--movement),opacity .32s ease;
+}
+.lyric-line[aria-current=false] { opacity:max(.26,calc(.71 - var(--distance) * .075)) }
+.lyric-line[data-past] { opacity:.36; white-space:nowrap }
+/* Sample the radial blur at the outer edge, half radius and center.
+   The three masks add to one. Counter the row's translation so the circle
+   stays anchored to the panel even while rows glide at different speeds. */
+.lyric-ink {
+  grid-area:1/1; min-width:0; padding:.33em .18em;
+  --radial-blur:0px;
+  filter:blur(var(--vertical-blur)) blur(var(--radial-blur));
+  mask-image:radial-gradient(circle farthest-corner at right bottom,transparent 50%,black);
+  mask-size:100% 100cqh; mask-repeat:no-repeat;
+  mask-position:0 calc(-1 * var(--row-top));
+  transition:filter .34s ease;
+}
+.lyric-ink[aria-hidden] { mix-blend-mode:plus-lighter }
+.lyric-ink:nth-child(2) {
+  --radial-blur:1.47px;
+  mask-image:radial-gradient(circle farthest-corner at right bottom,transparent,black 50%,transparent);
+}
+.lyric-ink:nth-child(3) {
+  --radial-blur:4.3px;
+  mask-image:radial-gradient(circle farthest-corner at right bottom,black,transparent 50%);
+}
+.lyric-ink[aria-hidden]::after { content:attr(data-text) }
+.lyric-ink > span,.lyric-ink::after {
+  display:block; transform-origin:var(--lyric-align,center) center;
+  transform:scale(max(.63,calc(1 / (1 + var(--distance) * .115))));
+  transition:transform var(--movement);
+}
+.lyric-line[data-past] .lyric-ink > span,
+.lyric-line[data-past] .lyric-ink::after { overflow:hidden; text-overflow:ellipsis }
+.lyric-line[aria-current=true],.lyric-line:is(:hover,:focus-visible):not(:disabled) { opacity:1 }
+.lyric-line:is([aria-current=true],:hover:not(:disabled),:focus-visible) .lyric-ink { filter:none }
+.lyric-line:disabled { cursor:default }
+.plain-lyrics {
+  overflow:auto; padding:12% 0; line-height:2; scrollbar-width:thin;
+  -webkit-user-select:text; user-select:text;
+}
+.lyrics-message { text-align:center; font-size:calc(var(--verse) * .8); font-weight:600; color:#fffd }
+.player-expanded .player-bar {
+  flex:none; background:#11111a26; border-color:#ffffff1c; min-height:78px;
+  --button:white; --text:white; --soft:#fffffff2; --muted:#fffc; --edge:#fff3; --hover:#fff2;
+}
+.player-expanded .player-bar .icon-button { cursor:pointer }
+.player-expanded .player-controls { gap:10px }
+.player-expanded .player-bar .play-toggle { width:40px; height:40px; border-radius:50%; background:white; color:#212127 }
+.player-expanded .player-bar .play-toggle:hover:not(:disabled) { color:#212127; background:#fffd }
+@media (max-width:760px) {
+  .cover-toggle { width:44px; height:44px }
+  .now-toolbar { padding:4px 10px }
+  .now-stage { width:88%; gap:5vw; --verse:clamp(1.35rem,3.5vw,1.85rem) }
+  .player-expanded .player-bar { padding:0 10px calc(7px + env(safe-area-inset-bottom)); min-height:66px; padding-top:26px }
+  .player-expanded .player-progress { display:flex; position:absolute; inset:0 15px auto; margin:0 }
+  .player-expanded .player-controls { gap:0 }
+  .player-expanded .player-bar .play-toggle { width:44px; height:44px }
+}
+@media (max-width:680px) and (orientation:portrait) {
+  .now-stage { grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr); gap:1.5vh; padding:1vh 0; --verse:clamp(1.45rem,5.6vw,2.2rem) }
+  .now-album { padding:0; display:flex; align-items:center; gap:18px }
+  .now-album .cover { width:min(26vw,15dvh); border-radius:9% }
+  .now-info { margin:0; min-width:0 }
+}
+@media (max-height:520px) {
+  .now-stage { grid-template-rows:minmax(0,1fr); grid-template-columns:min(28vw,40dvh) minmax(0,1fr); padding:0; gap:7vw }
+  .now-info { display:none }
+  .now-toolbar { padding-block:0 }
+}
+@media (prefers-contrast:more) {
+  .lyric-line[aria-current=false] { opacity:.85; font-weight:400 }
+  .lyric-ink { filter:none; mask-image:none }
+  .lyric-ink[aria-hidden] { display:none }
+}

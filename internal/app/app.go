@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -36,16 +37,17 @@ var (
 )
 
 type App struct {
-	desktop   DesktopService
-	store     storage.Store
-	System    *system.SystemService
-	Library   *library.LibraryService
-	Scan      *scan.ScanService
-	Tags      *tags.TagsService
-	Downloads *download.DownloadService
-	Player    *player.PlayerService
-	Settings  *settings.SettingsService
-	Jobs      *jobs.JobsService
+	downloadScanMu sync.Mutex
+	desktop        DesktopService
+	store          storage.Store
+	System         *system.SystemService
+	Library        *library.LibraryService
+	Scan           *scan.ScanService
+	Tags           *tags.TagsService
+	Downloads      *download.DownloadService
+	Player         *player.PlayerService
+	Settings       *settings.SettingsService
+	Jobs           *jobs.JobsService
 }
 
 func New() (*App, error) {
@@ -84,6 +86,8 @@ func New() (*App, error) {
 	scan.SetReader(scanService, tags.Reader(tagService))
 	downloadService := download.New(store, func() string { return set.Get().DownloadDir })
 	playerService := player.New(store)
+	player.SetPlayHighlights(playerService, set.Get().PlayHighlights)
+	settings.OnPlaybackChange(set, func(enabled bool) { player.SetPlayHighlights(playerService, enabled) })
 	tags.SetWriteGuard(tagService, player.WriteGuard(playerService))
 	systemService := system.New(store, version, userData, cache)
 	jobService := jobs.New(store)
@@ -131,21 +135,74 @@ func (a *App) OpenWindow() {
 			opts.TrafficLightPosition = &mygo.Point{X: 20, Y: 21}
 		}
 		win := mygo.NewWindow(opts)
-		a.desktop.install(win)
+		a.desktop.install(win, a.Settings)
 
 		updateMenu := a.installPlayback(win)
 		player.SetEmitter(a.Player, func(state domain.PlayerState) {
 			updateMenu()
-			_ = playerEvent.Emit(win, state)
+			_ = playerEvent.Broadcast(state)
 		})
 		scan.SetEmitter(a.Scan, func(event domain.ScanEvent) {
 			_ = scanEvent.Emit(win, event)
 		})
 		download.SetEmitter(a.Downloads, func(event domain.DownloadEvent) {
 			_ = downloadEvent.Emit(win, event)
+			if event.Status == "done" {
+				go a.scanDownloadedFile(event.ID)
+			}
 		})
 		_ = libraryEvent.Emit(win, domain.LibraryEvent{Reason: "ready", Count: 0})
 	})
+}
+
+func (a *App) scanDownloadedFile(id string) {
+	a.downloadScanMu.Lock()
+	defer a.downloadScanMu.Unlock()
+	ctx := context.Background()
+	jobs, err := a.Downloads.List(ctx)
+	if err != nil {
+		log.Printf("download scan: list downloads: %v", err)
+		return
+	}
+	var directory string
+	for _, job := range jobs {
+		if job.ID == id && job.Status == "done" {
+			directory = job.Directory
+			if job.Output != "" {
+				directory = filepath.Dir(job.Output)
+			}
+			break
+		}
+	}
+	if directory == "" {
+		return
+	}
+	roots, err := a.Scan.ListRoots(ctx)
+	if err != nil {
+		log.Printf("download scan: list roots: %v", err)
+		return
+	}
+	var rootID string
+	for _, root := range roots {
+		if root.Path == directory {
+			rootID = root.ID
+			break
+		}
+	}
+	if rootID == "" {
+		root, err := a.Scan.AddRoot(ctx, directory)
+		if err != nil {
+			log.Printf("download scan: add %q: %v", directory, err)
+			return
+		}
+		rootID = root.ID
+	}
+	for a.Scan.IsRunning(rootID) {
+		time.Sleep(250 * time.Millisecond)
+	}
+	if _, err := a.Scan.Start(ctx, rootID); err != nil {
+		log.Printf("download scan: start %q: %v", directory, err)
+	}
 }
 
 func openLibrary(userData string) storage.Store {

@@ -95,3 +95,35 @@ func TestClearAndRescanLibrary(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveTracksKeepsFilesAndStopsRemovedTrack(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	store := storage.NewMemory()
+	path := filepath.Join(dir, "Keep.wav")
+	if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	track := domain.Track{ID: "keep", Path: path, Title: "Keep"}
+	if err := store.UpsertTrack(ctx, track); err != nil {
+		t.Fatal(err)
+	}
+	scanner := scan.New(store)
+	playback := player.New(store)
+	lib := library.New(store, scanner, tags.New(store, nil), playback)
+	if err := playback.SetQueue(ctx, []string{track.ID}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.RemoveTracks(ctx, []string{track.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetTrack(ctx, track.ID); err == nil {
+		t.Fatal("track remained in library")
+	}
+	if state := playback.State(); state.QueueLength != 0 {
+		t.Fatal("removed track remained in playback queue", state)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("audio file was removed", err)
+	}
+}

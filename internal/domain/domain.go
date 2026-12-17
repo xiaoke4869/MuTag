@@ -148,6 +148,7 @@ type TagPatch struct {
 	TrackID        string            `json:"trackId"`
 	Fields         map[string]string `json:"fields"`
 	CoverURL       string            `json:"coverUrl"`
+	RewriteCover   bool              `json:"rewriteCover"`
 	Lyrics         string            `json:"lyrics"`
 	Overwrite      bool              `json:"overwrite"`
 	WriteSidecar   bool              `json:"writeSidecar"`
@@ -196,7 +197,17 @@ type Job struct {
 	UpdatedAt string  `json:"updatedAt"`
 }
 
+// Highlight stores one range per track, in seconds on the original timeline.
+type Highlight struct {
+	TrackID string  `json:"trackId"`
+	Start   float64 `json:"start"`
+	End     float64 `json:"end"`
+}
+
 type PlayerState struct {
+	Highlight *Highlight `json:"highlight"`
+	// Revision changes on a seek or a new stream, even for the same track.
+	Revision    uint64  `json:"-"`
 	TrackID     string  `json:"trackId"`
 	Title       string  `json:"title"`
 	Artist      string  `json:"artist"`
@@ -208,6 +219,7 @@ type PlayerState struct {
 	Volume      float64 `json:"volume"`
 	QueueIndex  int     `json:"queueIndex"`
 	QueueLength int     `json:"queueLength"`
+	Mode        string  `json:"mode"`
 }
 
 type ProviderSetting struct {
@@ -220,14 +232,19 @@ type ProviderSetting struct {
 
 type MenuBarSettings struct {
 	Enabled     bool   `json:"enabled"`
+	KeepRunning bool   `json:"keepRunning"`
 	Mode        string `json:"mode"`
 	Width       int    `json:"width"`
+	ScrollLong  bool   `json:"scrollLong"`
+	Fade        bool   `json:"fade"`
+	Animation   string `json:"animation"`
 	Translation bool   `json:"translation"`
 	HidePaused  bool   `json:"hidePaused"`
 	TitleOnly   bool   `json:"titleOnly"`
 }
 
 type AppSettings struct {
+	PlayHighlights bool              `json:"playHighlights"`
 	MenuBar        MenuBarSettings   `json:"menuBar"`
 	Providers      []ProviderSetting `json:"providers"`
 	WritePolicy    string            `json:"writePolicy"`

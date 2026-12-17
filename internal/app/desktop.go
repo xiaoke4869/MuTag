@@ -4,29 +4,73 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+
+	"mutag/internal/settings"
 )
 
 var commandEvent = mygo.NewEvent[string]("command")
 
 // DesktopService keeps the main window's close guard on the UI thread.
 type DesktopService struct {
-	dirty, prompting bool
+	dirty, prompting, quitting bool
+	main, mini                 *mygo.Window
 }
 
 func (s *DesktopService) SetDrafts(dirty bool) {
 	mygo.RunOnMain(func() { s.dirty = dirty })
 }
 
-func (s *DesktopService) install(win *mygo.Window) {
+func showMainWindow(win *mygo.Window) {
+	mygo.App.Focus()
+	if win.IsMinimized() {
+		win.Restore()
+	}
+	win.Show()
+}
+
+func (s *DesktopService) install(win *mygo.Window, set *settings.SettingsService) {
+	// MyGo also calls OnClose during Quit. A canceled quit must leave the
+	// next ordinary close free to hide the window again.
+	s.main = win
+	win.OnClosed(func() {
+		if s.mini != nil {
+			s.mini.Destroy()
+		}
+	})
+	var ending bool
+	offBeforeQuit := mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		s.quitting, ending = true, e.SessionEnding
+	})
+	offCanceled := mygo.App.OnQuitCanceled(func() { s.quitting = false })
+	win.OnClosed(offBeforeQuit)
+	win.OnClosed(offCanceled)
 	win.OnClose(func(e *mygo.CloseEvent) {
+		if ending {
+			return
+		}
+		if s.prompting {
+			e.PreventDefault()
+			return
+		}
+		if runtime.GOOS == "darwin" && !s.quitting {
+			cfg := set.Get().MenuBar
+			if cfg.Enabled && cfg.KeepRunning {
+				e.PreventDefault()
+				win.Hide()
+				return
+			}
+		}
 		if !s.dirty {
 			return
 		}
 		e.PreventDefault()
-		if s.prompting {
-			return
-		}
 		s.prompting = true
+		// The sheet needs a visible parent. Save the intent before MyGo
+		// fires OnQuitCanceled while the user decides.
+		quit := s.quitting
+		if runtime.GOOS == "darwin" || s.mini != nil {
+			s.restoreMain()
+		}
 		go func() {
 			answer, err := mygo.Dialog.Message(mygo.MessageOptions{
 				Parent: win, Title: "MuTag", Message: "放弃尚未写入的标签草稿？",
@@ -37,7 +81,11 @@ func (s *DesktopService) install(win *mygo.Window) {
 				s.prompting = false
 				if err == nil && answer.Button == 1 && !win.IsDestroyed() {
 					s.dirty = false
-					win.Close()
+					if quit {
+						mygo.App.Quit()
+					} else {
+						win.Close()
+					}
 				}
 			})
 		}()
@@ -45,11 +93,21 @@ func (s *DesktopService) install(win *mygo.Window) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	offActivate := mygo.App.OnActivate(func(visible bool) {
+		if !visible && !s.quitting && !win.IsDestroyed() {
+			showMainWindow(win)
+		}
+	})
+	win.OnClosed(offActivate)
 	cmd := func(label, key, action string) *mygo.MenuItem {
 		return &mygo.MenuItem{Label: label, Accelerator: key, Click: func(_ *mygo.MenuItem, focused *mygo.Window) {
-			if focused == win {
-				_ = commandEvent.Emit(win, action)
+			if focused != nil && focused == s.mini {
+				s.restoreMain()
+			} else if focused != win {
+				return
 			}
+
+			_ = commandEvent.Emit(win, action)
 		}}
 	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{

@@ -63,6 +63,11 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist)`,
 		`CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album)`,
 		`CREATE INDEX IF NOT EXISTS tracks_path ON tracks(path)`,
+		`CREATE TABLE IF NOT EXISTS highlights (
+   track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+   start REAL NOT NULL CHECK(start >= 0),
+   end REAL NOT NULL CHECK(end > start)
+  )`,
 		`CREATE TABLE IF NOT EXISTS roots (
 			id TEXT PRIMARY KEY,
 			path TEXT NOT NULL DEFAULT '',
@@ -197,6 +202,19 @@ func (s *SQLite) ListTracks(ctx context.Context, q domain.TrackQuery) ([]domain.
 
 func (s *SQLite) ClearTracks(ctx context.Context) error {
 	_, err := s.db.Execute(ctx, "DELETE FROM tracks")
+	return err
+}
+
+func (s *SQLite) RemoveTracks(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	_, err := s.db.Execute(ctx, "DELETE FROM tracks WHERE id IN ("+placeholders+")", args...)
 	return err
 }
 
@@ -347,6 +365,30 @@ func (s *SQLite) ListDownloads(ctx context.Context) ([]domain.DownloadJob, error
 		})
 	}
 	return out, nil
+}
+
+func (s *SQLite) SaveHighlight(ctx context.Context, h domain.Highlight) error {
+	if err := validateHighlight(h); err != nil {
+		return err
+	}
+	_, err := s.db.Execute(ctx, `INSERT INTO highlights (track_id, start, end) VALUES (?,?,?)
+ ON CONFLICT(track_id) DO UPDATE SET start=excluded.start, end=excluded.end`, h.TrackID, h.Start, h.End)
+	return err
+}
+func (s *SQLite) GetHighlight(ctx context.Context, trackID string) (*domain.Highlight, error) {
+	rows, err := s.db.Query(ctx, `SELECT track_id, start, end FROM highlights WHERE track_id=?`, trackID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, nil
+	}
+	row := rows.Values[0]
+	return &domain.Highlight{TrackID: asString(row[0]), Start: asFloat64(row[1]), End: asFloat64(row[2])}, nil
+}
+func (s *SQLite) RemoveHighlight(ctx context.Context, trackID string) error {
+	_, err := s.db.Execute(ctx, `DELETE FROM highlights WHERE track_id=?`, trackID)
+	return err
 }
 
 func scanTrack(row []any) domain.Track {

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"mutag/internal/domain"
+	"mutag/internal/filecover"
 	"mutag/internal/files"
 	"mutag/internal/metadata"
 	"mutag/internal/storage"
@@ -46,6 +47,7 @@ func (NoopTagger) Restore(ctx context.Context, ref files.Ref, snapshot string) e
 }
 
 type tagSnapshot struct {
+	icon           *filecover.Snapshot
 	previousSource string
 	sides          []sideChange
 	track          domain.Track
@@ -225,7 +227,7 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 	if patch.SidecarOnly && !patch.WriteSidecar {
 		return "", fmt.Errorf("请选择歌词写入位置")
 	}
-	if (patch.Lyrics != "" && !patch.SidecarOnly || patch.CoverURL != "" || patch.Fields["comment"] != "") && indexOnly {
+	if (patch.Lyrics != "" && !patch.SidecarOnly || patch.CoverURL != "" || patch.RewriteCover || patch.Fields["comment"] != "") && indexOnly {
 		return "", fmt.Errorf("原生标签模块不可用，无法保存歌词、注释或封面")
 	}
 	if track.Status == "missing" {
@@ -233,6 +235,8 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 	}
 	ref := files.NewPathRef(track.Path)
 	before := tagSnapshot{track: track, previousSource: s.lyricSources[track.ID]}
+	var iconWarning string
+	_, nativeTagger := s.tagger.(*RustTagger)
 	hasLyrics := patch.Lyrics != ""
 	var lrc sideChange
 	var lyrics []byte
@@ -250,7 +254,7 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 		}
 		patch.WriteSidecar = false
 	}
-	nativeWrite := !indexOnly && (len(patch.Fields) > 0 || patch.Lyrics != "" || patch.CoverURL != "")
+	nativeWrite := !indexOnly && (len(patch.Fields) > 0 || patch.Lyrics != "" || patch.CoverURL != "" || patch.RewriteCover)
 	if nativeWrite {
 		before.file, err = s.tagger.Snapshot(ctx, ref)
 		if err != nil {
@@ -258,6 +262,15 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 		}
 		if before.file == "" {
 			return "", fmt.Errorf("标签快照为空，已取消写入")
+		}
+		if nativeTagger {
+			read, _ := s.tagger.Read(ctx, ref)
+			if patch.CoverURL != "" || read.HasCover {
+				before.icon, err = filecover.Capture(track.Path)
+				if err != nil {
+					iconWarning = "歌曲已保存，但无法保存原文件图标，未更新文件列表封面"
+				}
+			}
 		}
 	}
 
@@ -343,6 +356,17 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 	if err := s.store.UpsertTrack(ctx, track); err != nil {
 		return rollback(err)
 	}
+	if before.icon != nil {
+		// Read the saved cover so fill-empty writes cannot display a skipped candidate.
+		data, err := embeddedArtwork(track.Path)
+		if err == nil {
+			err = filecover.Sync(track.Path, data)
+		}
+		if err != nil {
+			restoreErr := filecover.Restore(track.Path, before.icon)
+			iconWarning = fmt.Sprintf("封面已写入音频文件，文件列表封面更新失败: %v", errors.Join(err, restoreErr))
+		}
+	}
 	s.snapshots[track.ID] = before
 	if hasLyrics {
 		s.lyricSources[track.ID] = "embedded"
@@ -356,7 +380,7 @@ func (s *TagsService) Apply(ctx context.Context, patch domain.TagPatch) (string,
 	if indexOnly && len(patch.Fields) > 0 {
 		return "仅更新曲库索引，未写入本地文件", nil
 	}
-	return "", nil
+	return iconWarning, nil
 }
 
 // ClearUndo requires the caller to hold the store's track change lock.
@@ -381,6 +405,9 @@ func (s *TagsService) Undo(ctx context.Context, trackID string) error {
 		if err := s.tagger.Restore(ctx, files.NewPathRef(before.track.Path), before.file); err != nil {
 			return err
 		}
+	}
+	if err := filecover.Restore(before.track.Path, before.icon); err != nil {
+		return fmt.Errorf("标签已恢复，文件图标恢复失败: %w", err)
 	}
 	// A file may not have had tags before the edit. Keep filename-derived
 	// titles, index-only fields and the original completeness status intact.

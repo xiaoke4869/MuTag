@@ -1,15 +1,22 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { skipToken, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import type { TagResult } from "../lib/tag-refresh";
-import { ChevronDown, Maximize, Minimize } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { DesktopService } from "../mygo";
+import { PlayerBackdrop } from "./PlayerBackdrop";
+import { WindowIcon } from "./WindowIcon";
+import { useActiveLyric, usePlaybackLyrics } from "./usePlaybackLyrics";
+import { ChevronDown, GalleryHorizontalEnd, Maximize, Minimize } from "lucide-react";
 import { currentWindow } from "mygo-runtime";
-import { nativeDesktop, useLyricAlignment } from "../lib/desktop";
+import { nativeDesktop, useCommand, useLyricAlignment, usePreference } from "../lib/desktop";
 import type { TagSet, Track } from "../lib/services";
-import { currentCue, playbackLyrics, type Cue } from "../lib/playback-lyrics";
-import { Cover, IconButton } from "./UI";
+import type { Cue } from "../lib/playback-lyrics";
+import { Cover, IconButton, Modal } from "./UI";
 import "./now-playing.css";
 
+export type PlayerPanel = "scenes" | null;
+
 type Props = {
+  panel: PlayerPanel;
+  setPanel: (panel: PlayerPanel) => void;
   id: string;
   track: Pick<Track, "title" | "artist" | "album">;
   coverUrl: string;
@@ -23,52 +30,17 @@ type Props = {
   seek?: (seconds: number) => void;
 };
 
-// Average small tiles once. A distant second color keeps warm and cool regions
-// distinct even when most of the artwork is a single dark hue.
-function sampleColors(image: HTMLImageElement) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 6;
-  const ctx = canvas.getContext("2d")!;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, 0, 0, 6, 6);
-  const data = ctx.getImageData(0, 0, 6, 6).data;
-  const colors = [];
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3]! < 128) continue;
-    const r = data[i]!, g = data[i + 1]!, b = data[i + 2]!;
-    const light = (r + g + b) / 3;
-    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-    colors.push({ r, g, b, light, chroma, css: "rgb(" + [r, g, b].join(",") + ")" });
-  }
-  if (!colors.length) return;
-  const accent = colors.sort((a, b) => b.chroma - a.chroma)[0]!;
-  const distance = (c: typeof accent) => Math.hypot(c.r - accent.r, c.g - accent.g, c.b - accent.b) + c.chroma;
-  const secondary = colors.sort((a, b) => distance(b) - distance(a))[0]!;
-  colors.sort((a, b) => a.light - b.light);
-  return [accent.css, secondary.css, colors[Math.floor(colors.length * .72)]!.css, colors[0]!.css];
-}
-
-function Backdrop({ url }: { url: string }) {
-  const [palette, setPalette] = useState<string[]>();
-  useEffect(() => {
-    if (!url) { setPalette(undefined); return; }
-    const image = new Image();
-    image.onload = () => {
-      try { setPalette(sampleColors(image)); }
-      catch { setPalette(undefined); } // A remote image may disallow canvas access.
-    };
-    image.onerror = () => setPalette(undefined);
-    image.src = url;
-    return () => { image.onload = image.onerror = null; };
-  }, [url]);
-  return <div className="player-backdrop" aria-hidden="true" style={{ backgroundColor: palette?.[3] }}>
-    {[0, 1, 2].map(i => <i key={i} style={{ backgroundColor: palette?.[i] }} />)}
-  </div>;
-}
-
-function FullScreenControls({ close }: Pick<Props, "close">) {
+function FullScreenControls({ close, panel, setPanel }: Pick<Props, "close" | "panel" | "setPanel">) {
   const [full, setFull] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
+  useCommand(action => { if (action === "mini-error") setError("无法打开小窗"); });
+  async function openMini() {
+    setError("");
+    let pinned = false;
+    try { pinned = localStorage.getItem("mutag-mini-pinned") === "true"; } catch { /* Session only. */ }
+    try { await DesktopService.openMiniPlayer(pinned); }
+    catch { setError("无法打开小窗"); }
+  }
   const owned = useRef(false);
   async function change(on: boolean) {
     try {
@@ -77,8 +49,8 @@ function FullScreenControls({ close }: Pick<Props, "close">) {
       else await document.exitFullscreen();
       owned.current = on;
       setFull(on);
-      setError(false);
-    } catch { setError(true); }
+      setError("");
+    } catch { setError("无法切换全屏"); }
   }
   useEffect(() => {
     const sync = async () => {
@@ -108,34 +80,31 @@ function FullScreenControls({ close }: Pick<Props, "close">) {
   }, [close, full]);
   return <div className="now-toolbar" data-fullscreen={full || undefined}>
     <IconButton title="收起播放器" onClick={close}><ChevronDown size={25} /></IconButton>
-    {error && <span role="alert">无法切换全屏</span>}
-    {(nativeDesktop || document.fullscreenEnabled) &&
-      <IconButton title={full ? "退出全屏" : "进入全屏"} onClick={() => void change(!full)}>
-        {full ? <Minimize size={19} /> : <Maximize size={19} />}
-      </IconButton>}
+    {error && <span role="alert">{error}</span>}
+    <div className="now-window-controls">
+      <IconButton title="场景模式" aria-expanded={panel === "scenes"}
+        onClick={() => setPanel("scenes")}><GalleryHorizontalEnd size={19} /></IconButton>
+      {nativeDesktop && <IconButton title="进入小窗" onClick={openMini}><WindowIcon name="mini" /></IconButton>}
+      {(nativeDesktop || document.fullscreenEnabled) &&
+        <IconButton title={full ? "退出全屏" : "进入全屏"} onClick={() => void change(!full)}>
+          {full ? <Minimize size={19} /> : <Maximize size={19} />}
+        </IconButton>}
+    </div>
   </div>;
+}
+
+function ScenePreview({ lyricsOnly = false }: { lyricsOnly?: boolean }) {
+  return <span className="now-scene-preview" aria-hidden="true">
+    <span className={"now-scene-diagram" + (lyricsOnly ? " centered" : "")}>
+      {!lyricsOnly && <Cover className="now-scene-cover" />}
+      <span className="now-scene-lines"><i /><i /><i /><i /></span>
+    </span>
+  </span>;
 }
 
 function SyncedLyrics({ cues, position, playing, seek }: Pick<Props, "position" | "playing" | "seek"> & { cues: Cue[] }) {
   const panel = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState(() => currentCue(cues, position));
-  // Wake on the next line between player polls. Pauses and seeks reset the timer.
-  useLayoutEffect(() => {
-    const start = performance.now();
-    let timer: number;
-    function sync() {
-      const seconds = position + (playing ? (performance.now() - start) / 1000 : 0);
-      const index = currentCue(cues, seconds);
-      setActive(index);
-      const next = cues[index + 1];
-      if (playing && next && next.time - seconds <= 1) {
-        timer = window.setTimeout(sync, Math.ceil((next.time - seconds) * 1000));
-      }
-    }
-    sync();
-    return () => window.clearTimeout(timer);
-  }, [position, playing, cues]);
-
+  const active = useActiveLyric(cues, position, playing);
   const anchor = Math.min(cues.length - 1, Math.max(0, active));
   const start = Math.max(0, anchor - 1);
   const lastAnchor = useRef(anchor);
@@ -183,24 +152,24 @@ function SyncedLyrics({ cues, position, playing, seek }: Pick<Props, "position" 
 }
 
 function Lyrics({ id, tags, position, playing, seek }: Pick<Props, "id" | "tags" | "position" | "playing" | "seek">) {
-  const { data: result } = useQuery<TagResult>({ queryKey: ["tag-result", id], queryFn: skipToken, gcTime: Infinity });
-  const lyrics = useMemo(() => playbackLyrics(tags.data?.embedded || "", tags.data?.sidecar || "", result?.source),
-    [tags.data, result?.source]);
+  const lyrics = usePlaybackLyrics(id, tags.data);
   if (lyrics.cues.length) return <SyncedLyrics cues={lyrics.cues} position={position} playing={playing} seek={seek} />;
   if (lyrics.text) return <div className="plain-lyrics" tabIndex={0} aria-label="歌词">{lyrics.text}</div>;
   return <div className="lyrics-message" role="status">{tags.isPending ? "正在读取歌词…" : tags.isError ? "歌词读取失败" : "暂无歌词"}</div>;
 }
 
-export function NowPlaying({ track, coverUrl, close, thumbnail, closing, setExpanded, ...props }: Props) {
+export function NowPlaying({ track, coverUrl, close, thumbnail, closing, setExpanded, panel, setPanel, ...props }: Props) {
   const region = useRef<HTMLElement>(null);
   const artwork = useRef<HTMLDivElement>(null);
   const [lyricAlignment] = useLyricAlignment();
+  const [savedScene, setScene] = usePreference("player-scene", "album-lyrics");
+  const scene = savedScene === "lyrics" ? "lyrics" : "album-lyrics";
   useEffect(() => { if (!closing) region.current?.focus({ preventScroll: true }); }, [closing]);
   useLayoutEffect(() => {
     const panel = region.current!;
     const art = artwork.current!;
     // A reversal must reuse the original endpoints, not the moving artwork's bounds.
-    if (thumbnail && !art.getAnimations().length) {
+    if (scene !== "lyrics" && thumbnail && !art.getAnimations().length) {
       const large = art.getBoundingClientRect();
       const x = thumbnail.left + thumbnail.width / 2 - (large.left + large.width / 2);
       const y = window.innerHeight - thumbnail.bottom - thumbnail.width / 2 - (large.top + large.height / 2);
@@ -210,17 +179,17 @@ export function NowPlaying({ track, coverUrl, close, thumbnail, closing, setExpa
     panel.dataset.open = String(!closing);
     if (!closing) return;
 
-    const motion = art.getAnimations()[0];
+    const motion = scene === "lyrics" ? undefined : art.getAnimations()[0];
     if (!motion) { setExpanded(false); return; }
     let active = true;
     const finish = () => { if (active) setExpanded(false); };
     motion.finished.then(finish, finish);
     return () => { active = false; };
-  }, [closing, setExpanded, thumbnail]);
-  return <section ref={region} inert={closing} className="now-playing" tabIndex={-1} aria-label="播放与歌词">
-    <Backdrop url={coverUrl} />
-    <FullScreenControls close={close} />
-    <div className="now-stage" style={{ "--lyric-align": lyricAlignment } as CSSProperties}>
+  }, [closing, setExpanded, thumbnail, scene]);
+  return <section ref={region} inert={closing} className="now-playing" data-scene={scene} tabIndex={-1} aria-label="播放与歌词">
+    <PlayerBackdrop url={coverUrl} />
+    <FullScreenControls close={close} panel={panel} setPanel={setPanel} />
+    <div className="now-stage" style={{ "--lyric-align": scene === "lyrics" ? "center" : lyricAlignment } as CSSProperties}>
       <div className="now-album">
         <div className="now-art" ref={artwork}><Cover key={coverUrl} track={{ ...track, coverUrl }} /></div>
         <div className="now-info">
@@ -230,5 +199,16 @@ export function NowPlaying({ track, coverUrl, close, thumbnail, closing, setExpa
       </div>
       <Lyrics key={props.id} {...props} />
     </div>
+    {panel && !closing && <Modal className="now-scene-drawer now-scene-gallery" title="场景模式"
+      close={() => setPanel(null)}>
+      <div className="now-scene-options" role="group" aria-label="播放器样式">
+        <button type="button" aria-pressed={scene === "album-lyrics"} onClick={() => setScene("album-lyrics")}>
+          <ScenePreview /><strong>专辑与歌词</strong>
+        </button>
+        <button type="button" aria-pressed={scene === "lyrics"} onClick={() => setScene("lyrics")}>
+          <ScenePreview lyricsOnly /><strong>歌词欣赏</strong>
+        </button>
+      </div>
+    </Modal>}
   </section>;
 }

@@ -92,6 +92,7 @@ struct LyricSnapshot {
 struct TagPatch {
     fields: HashMap<String, String>,
     cover_file: String,
+    rewrite_cover: bool,
     lyrics: String,
     overwrite: bool,
     write_sidecar: bool,
@@ -464,7 +465,7 @@ fn set_mp3_lyrics(tag: &mut Tag, value: &str, language: [u8; 3]) {
 }
 
 fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
-    let cover_bytes = if patch.cover_file.trim().is_empty() {
+    let mut cover_bytes = if patch.cover_file.trim().is_empty() {
         None
     } else {
         Some(
@@ -474,6 +475,14 @@ fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
     };
 
     let mut tagged = open_tagged(path)?;
+    if cover_bytes.is_none() && patch.rewrite_cover {
+        cover_bytes = readable_tag(&tagged)
+            .and_then(front_cover)
+            .map(|picture| picture.data().to_vec());
+        if cover_bytes.is_none() {
+            return Err(NativeError::new("cover", "没有可重新写入的内嵌封面"));
+        }
+    }
     ensure_primary_tag(&mut tagged);
     let mp3 = tagged.file_type() == FileType::Mpeg;
     let mut cover_written = false;
@@ -514,7 +523,7 @@ fn write_patch(path: &Path, patch: &TagPatch) -> Result<TagSet, NativeError> {
             }
         }
         if let Some(data) = cover_bytes.as_deref() {
-            cover_written = apply_cover(tag, data, patch.overwrite);
+            cover_written = apply_cover(tag, data, patch.overwrite || patch.rewrite_cover);
         }
         // Reading an empty APIC description turns it back into None. On a
         // later ID3v2.3 edit lofty then writes a one-byte UTF-16 terminator.

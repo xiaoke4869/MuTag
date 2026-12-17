@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ScanService } from "../mygo";
-import { applyTheme, useCommand, useLyricAlignment } from "../lib/desktop";
-import { FolderOpen, Save, Monitor, Database, Tags, SlidersHorizontal, Info } from "lucide-react";
+import { applyTheme, useCommand, useLyricAlignment, usePreference } from "../lib/desktop";
+import { FolderOpen, Save, Monitor, Database, Tags, SlidersHorizontal, Info, PictureInPicture2, Play } from "lucide-react";
+import { miniLyricEffect, miniLyricEffects } from "../lib/mini-lyrics-motion";
+import { miniBackground, miniBackgrounds } from "../lib/mini-player-settings";
 import { Select } from "../components/Select";
 import { QueryState } from "../components/UI";
 import { SettingsService, SystemService, isPreview, type AppSettings } from "../lib/services";
 
 const sections = [
+  { id: "playback", label: "播放", short: "播放", icon: Play },
   { id: "appearance", label: "外观", short: "外观", icon: Monitor },
+  { id: "mini-player", label: "歌词小窗", short: "小窗", icon: PictureInPicture2, Play },
   { id: "menubar", label: "菜单栏", short: "菜单栏", icon: SlidersHorizontal },
   { id: "directory", label: "下载目录", short: "下载", icon: FolderOpen },
   { id: "providers", label: "标签来源", short: "来源", icon: Database },
@@ -18,7 +22,7 @@ const sections = [
 ];
 
 function SettingsNav({ scroll, ready, mac }: { mac: boolean; scroll: RefObject<HTMLDivElement | null>; ready: boolean }) {
-  const [active, setActive] = useState("appearance");
+  const [active, setActive] = useState("playback");
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
     const root = scroll.current!;
@@ -26,7 +30,7 @@ function SettingsNav({ scroll, ready, mac }: { mac: boolean; scroll: RefObject<H
     function sync() {
       const top = root.getBoundingClientRect().top + 24;
       const current = groups.find(group => group.getBoundingClientRect().top <= top);
-      setActive(current?.id ?? "appearance");
+      setActive(current?.id ?? "playback");
     }
     const observer = new ResizeObserver(sync);
     groups.forEach(group => observer.observe(group));
@@ -44,7 +48,7 @@ function SettingsNav({ scroll, ready, mac }: { mac: boolean; scroll: RefObject<H
   return <nav ref={nav} className="settings-nav" aria-label="设置分区">
     {sections.filter(s => s.id !== "menubar" || mac).map(({ id, label, short, icon: Icon }) =>
       <button key={id} type="button" aria-current={active === id ? "location" : undefined}
-        aria-label={label} title={label} aria-controls={id} disabled={!ready && id !== "appearance" && id !== "about"}
+        aria-label={label} title={label} aria-controls={id} disabled={!ready && !["appearance", "mini-player", "about"].includes(id)}
         onClick={() => document.getElementById(id)?.scrollIntoView({ block: "start" })}>
         <Icon size={16} aria-hidden="true" /><span>{label}</span><span className="short">{short}</span>
       </button>)}
@@ -92,7 +96,7 @@ export function SettingsPage() {
     <header className="page-header">
       <h1>设置</h1>
       {draft && !save.isPending && <small>有未保存的更改</small>}
-      {save.isSuccess && <small className="success" role="status">{isPreview ? "已保存，刷新预览后恢复" : "设置已保存"}</small>}
+      {save.isSuccess && <small className="success" role="status">{isPreview ? "已保存" : "设置已保存"}</small>}
       <button className="button primary" disabled={!draft || save.isPending || choose.isPending}>
         <Save size={16} />{save.isPending ? "保存中…" : "保存设置"}
       </button>
@@ -100,6 +104,12 @@ export function SettingsPage() {
     {save.error && <div role="alert" className="banner error">{String(save.error)}</div>}
     <SettingsNav mac={mac} scroll={scroll} ready={!!form && !settings.error} />
     <div className="settings-scroll" ref={scroll}>
+      {form && <section id="playback" className="settings-section">
+        <h2>播放</h2>
+        <label className="provider"><span><strong>播放高光片段</strong><small>所有播放模式生效；未标记的歌曲完整播放。</small></span>
+          <input type="checkbox" role="switch" checked={form.playHighlights} onChange={e => update({ playHighlights: e.target.checked })} />
+        </label>
+      </section>}
       <section id="appearance">
         <h2>外观</h2>
         <div className="setting-field">
@@ -118,14 +128,15 @@ export function SettingsPage() {
             options={[{ value: "center", label: "居中" }, { value: "left", label: "左对齐" }]} />
         </div>
       </section>
+      <MiniPlayerSettings />
       <QueryState query={settings}>
         {form && <fieldset disabled={save.isPending}>
           {mac && <MenuBarSettings value={form.menuBar} change={menuBar => update({ menuBar })} />}
           <section id="directory">
             <h2><label htmlFor="download-dir">下载目录</label></h2>
-            <p>留空使用 ~/Downloads/MuTag，保存后对新任务生效。</p>
+            <p>留空使用 ~/Download，保存后对新任务生效。</p>
             <div className="inline-form">
-              <input id="download-dir" value={form.downloadDir} placeholder="~/Downloads/MuTag" spellCheck={false}
+              <input id="download-dir" value={form.downloadDir} placeholder="~/Download" spellCheck={false}
                 onChange={e => update({ downloadDir: e.target.value })} />
               <button type="button" className="button secondary" disabled={isPreview || choose.isPending} onClick={() => choose.mutate()}>
                 <FolderOpen size={16} />浏览
@@ -202,6 +213,33 @@ export function SettingsPage() {
   </form>;
 }
 
+const menuWidths = [[140, "紧凑"], [200, "标准"], [280, "宽松"]] as const;
+
+function MiniPlayerSettings() {
+  const [effect, setEffect] = usePreference<string>("mini-lyrics-effect", "focus-original");
+  const [background, setBackground] = usePreference("mini-background", true);
+  const [style, setStyle] = usePreference<string>("mini-background-style", "flow");
+  return <section id="mini-player">
+    <h2>歌词小窗</h2>
+    <p>更改后立即生效，并同步到已打开的小窗。</p>
+    <div className="setting-field">
+      <label htmlFor="mini-lyrics-effect">歌词动画</label>
+      <Select id="mini-lyrics-effect" label="小窗歌词动画" value={miniLyricEffect(effect)} onChange={setEffect}
+        options={miniLyricEffects.map(option => ({ value: option.id, label: option.name }))} />
+    </div>
+    <label className="provider">
+      <span><strong>显示小窗背景</strong><small>关闭后显示透明歌词，鼠标移入仍可控制播放。</small></span>
+      <input type="checkbox" role="switch" aria-label="显示小窗背景" checked={background}
+        onChange={e => setBackground(e.target.checked)} />
+    </label>
+    {background && <div className="setting-field">
+      <label htmlFor="mini-background-style">背景效果</label>
+      <Select id="mini-background-style" label="小窗背景效果" value={miniBackground(style)} onChange={setStyle}
+        options={[...miniBackgrounds]} />
+    </div>}
+  </section>;
+}
+
 function MenuBarSettings({ value, change }: {
   value: AppSettings["menuBar"];
   change: (next: AppSettings["menuBar"]) => void;
@@ -210,31 +248,57 @@ function MenuBarSettings({ value, change }: {
     <h2>菜单栏</h2>
     <label className="provider">
       <span><strong>在菜单栏显示播放器</strong>
-        <small>点击歌词打开播放界面。菜单栏空间不足时，可缩短歌词或仅显示按钮。</small>
+        <small>默认显示歌词，移入指针可控制播放。点击 MuTag 图标返回主窗口。</small>
       </span>
       <input type="checkbox" role="switch" aria-label="在菜单栏显示播放器" checked={value.enabled}
         onChange={e => change({ ...value, enabled: e.target.checked })} />
     </label>
     {value.enabled && <>
+      <label className="provider">
+        <span><strong>关闭窗口后继续在菜单栏运行</strong>
+          <small>保留播放和编辑草稿。点击程序坞图标可恢复窗口，按 ⌘ Q 退出 MuTag。</small>
+        </span>
+        <input type="checkbox" role="switch" aria-label="关闭窗口后继续在菜单栏运行" checked={value.keepRunning}
+          onChange={e => change({ ...value, keepRunning: e.target.checked })} />
+      </label>
       <div className="setting-field">
         <label htmlFor="menu-mode">显示内容</label>
         <Select id="menu-mode" label="显示内容" value={value.mode} onChange={mode => change({ ...value, mode })}
-          options={[{ value: "both", label: "歌词和按钮" }, { value: "lyrics", label: "仅歌词" }, { value: "controls", label: "仅按钮" }]} />
+          options={[{ value: "both", label: "悬停显示播控" }, { value: "lyrics", label: "仅歌词" }, { value: "controls", label: "仅按钮" }]} />
       </div>
       {value.mode !== "controls" && <>
-        <label className="setting-field">歌词宽度
-          <span className="score">
-            <input type="range" min={100} max={360} step={10} value={value.width}
-              style={{ "--range-fill": (value.width - 100) / 260 * 100 + "%" } as CSSProperties}
-              onChange={e => change({ ...value, width: Number(e.target.value) })} />
-            {value.width} pt
-          </span>
-        </label>
+        <div className="setting-field">
+          <label htmlFor="menu-width">歌词宽度</label>
+          <div>
+            <div className="segments menu-widths" role="group" aria-label="歌词宽度预设">
+              {menuWidths.map(([width, label]) => <button key={width} type="button"
+                title={width + " pt"} aria-pressed={value.width === width}
+                onClick={() => change({ ...value, width })}>{label}</button>)}
+            </div>
+            <div className="score">
+              <input id="menu-width" type="range" min={100} max={360} step={10} value={value.width}
+                aria-valuetext={value.width + " pt"}
+                style={{ "--range-fill": (value.width - 100) / 260 * 100 + "%" } as CSSProperties}
+                onChange={e => change({ ...value, width: Number(e.target.value) })} />
+              <output htmlFor="menu-width">{value.width} pt</output>
+            </div>
+          </div>
+        </div>
         <div className="setting-field">
           <label htmlFor="menu-fallback">无同步歌词时</label>
           <Select id="menu-fallback" label="无同步歌词时" value={value.titleOnly ? "title" : "both"}
             onChange={v => change({ ...value, titleOnly: v === "title" })}
             options={[{ value: "both", label: "歌名和歌手" }, { value: "title", label: "仅歌名" }]} />
+        </div>
+        <label className="check-row"><input type="checkbox" checked={value.scrollLong}
+          onChange={e => change({ ...value, scrollLong: e.target.checked })} />长歌词横向滚动</label>
+        <div className="setting-field">
+          <label htmlFor="menu-animation">换句动画</label>
+          <Select id="menu-animation" label="换句动画" value={value.animation === "fade" && !value.fade ? "none" : (value.animation || (value.fade ? "fade" : "none"))}
+            onChange={animation => change({ ...value, animation, fade: animation === "fade" })}
+            options={[{ value: "fade", label: "淡入淡出" }, { value: "bounce", label: "逐字弹跳" },
+              { value: "focus", label: "柔焦浮现" },
+              { value: "slide", label: "上移淡入" }, { value: "none", label: "无动画" }]} />
         </div>
         <label className="check-row"><input type="checkbox" checked={value.translation}
           onChange={e => change({ ...value, translation: e.target.checked })} />双语歌词优先显示第二行</label>

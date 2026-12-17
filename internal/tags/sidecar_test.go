@@ -6,14 +6,18 @@ import (
 	"encoding/base64"
 	"image"
 	"image/png"
-	"mutag/internal/domain"
-	"mutag/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
+
+	"mutag/internal/domain"
+	"mutag/internal/filecover"
+	"mutag/internal/storage"
 )
 
 func sideTest(t *testing.T) (*TagsService, string) {
@@ -125,9 +129,19 @@ func TestNativeTimedRoundTrip(t *testing.T) {
 			if err := s.EnableNative(); err != nil {
 				t.Skip(err)
 			}
-			lyrics := "[00:01.00]测试\n[00:02.00]Test"
-			if _, err := s.Apply(ctx, domain.TagPatch{TrackID: "1", Lyrics: lyrics, WriteSidecar: true, Overwrite: true, CoverURL: source.URL}); err != nil {
+			iconBefore, err := filecover.Capture(audio)
+			if err != nil {
 				t.Fatal(err)
+			}
+			lyrics := "[00:01.00]测试\n[00:02.00]Test"
+			if warning, err := s.Apply(ctx, domain.TagPatch{TrackID: "1", Lyrics: lyrics, WriteSidecar: true, Overwrite: true, CoverURL: source.URL}); err != nil || warning != "" {
+				t.Fatal(warning, err)
+			}
+			if runtime.GOOS == "darwin" {
+				icon, err := filecover.Capture(audio)
+				if err != nil || len(icon.Attributes["com.apple.ResourceFork"]) == 0 {
+					t.Fatal("embedded cover did not reach Finder", err)
+				}
 			}
 			entries, err := os.ReadDir(filepath.Dir(audio))
 			if err != nil || len(entries) != 2 {
@@ -143,6 +157,10 @@ func TestNativeTimedRoundTrip(t *testing.T) {
 			}
 			if err := s.Undo(ctx, "1"); err != nil {
 				t.Fatal(err)
+			}
+			iconAfter, err := filecover.Capture(audio)
+			if err != nil || !reflect.DeepEqual(iconBefore, iconAfter) {
+				t.Fatal("undo did not restore the file icon", err)
 			}
 			read, err = s.Read(ctx, "1")
 			if err != nil || read.HasCover || read.Embedded != "" || read.HasSidecar {

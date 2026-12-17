@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { albumGroups, filterTracks, candidatePatch, audioPlayable, renamePlan, bestMatch } from "../src/lib/track-utils.ts";
+import { albumGroups, filterTracks, candidatePatch, batchCoverPatch, audioPlayable, renamePlan, bestMatch } from "../src/lib/track-utils.ts";
 import { LibraryService, SettingsService, TagsService } from "../src/lib/preview.ts";
 
 const tracks = await LibraryService.listTracks({ offset: 0, limit: 100 });
@@ -61,6 +61,38 @@ test("preview write and undo preserve the original track", async () => {
   await TagsService.undo(t.id);
   assert.deepEqual(await TagsService.read(t.id), before);
   await assert.rejects(TagsService.undo(t.id));
+});
+
+test("batch artwork rewrites existing covers independently of text overwrite policy", () => {
+  const c = { provider: "musicbrainz", coverUrl: "https://example.org/front.jpg" };
+  const enabled = ["musicbrainz", "coverart"];
+  for (const hasCover of [false, true]) {
+    assert.deepEqual(batchCoverPatch(c, hasCover, enabled, true), { coverUrl: c.coverUrl, rewriteCover: true });
+    assert.deepEqual(batchCoverPatch(c, hasCover, enabled, false), { coverUrl: "", rewriteCover: false });
+  }
+  for (const providers of [["musicbrainz"], ["coverart"], []]) {
+    assert.deepEqual(batchCoverPatch(c, false, providers, true), { coverUrl: "", rewriteCover: false });
+    assert.deepEqual(batchCoverPatch(c, true, providers, true), { coverUrl: "", rewriteCover: true });
+  }
+  assert.equal(batchCoverPatch({ ...c, provider: "netease" }, false, ["netease"], true).coverUrl, c.coverUrl);
+  for (const candidate of [undefined, { ...c, coverUrl: "" }]) {
+    assert.deepEqual(batchCoverPatch(candidate, true, enabled, true), { coverUrl: "", rewriteCover: true });
+    assert.deepEqual(batchCoverPatch(candidate, false, enabled, true), { coverUrl: "", rewriteCover: false });
+  }
+});
+
+test("unchanged batch text still produces a cover-only write without enabling text overwrite", () => {
+  const candidate = { provider: "netease", coverUrl: "https://example.org/front.jpg", fields: [
+    { key: "title", current: "Same", proposed: "Same" },
+    { key: "artist", current: "Keep", proposed: "Other" },
+  ] };
+  const patch = candidatePatch("id", candidate, new Set(["title", "artist"]), false, false);
+  Object.assign(patch, batchCoverPatch(candidate, true, ["netease"], true));
+  assert.deepEqual(patch.fields, {});
+  assert.equal(patch.overwrite, false);
+  assert.equal(patch.lyrics, "");
+  assert.equal(patch.rewriteCover, true);
+  assert.equal(patch.coverUrl, candidate.coverUrl);
 });
 
 test("generated covers are absent and template output keeps the extension", () => {

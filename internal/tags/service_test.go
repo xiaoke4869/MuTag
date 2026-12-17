@@ -80,6 +80,31 @@ func TestReviewedPatchAndUndo(t *testing.T) {
 	}
 }
 
+func TestCoverOnlyRewriteRequiresNativeWriter(t *testing.T) {
+	store := storage.NewMemory()
+	original := domain.Track{ID: "1", Path: "sample.flac", Title: "Original"}
+	if err := store.UpsertTrack(t.Context(), original); err != nil {
+		t.Fatal(err)
+	}
+	s := New(store, nil)
+	patch := domain.TagPatch{TrackID: "1", RewriteCover: true}
+	if _, err := s.Apply(t.Context(), patch); err == nil {
+		t.Fatal("index-only mode must not report a successful cover rewrite")
+	}
+	after, _ := store.GetTrack(t.Context(), "1")
+	if after != original {
+		t.Fatal("rejected cover rewrite changed the index")
+	}
+	fake := &testTagger{snapshot: "before"}
+	s.setTagger(fake)
+	if warning, err := s.Apply(t.Context(), patch); err != nil || warning != "" || fake.writes != 1 {
+		t.Fatal("cover-only rewrite did not reach the writer", warning, err, fake.writes)
+	}
+	if err := s.Undo(t.Context(), "1"); err != nil || fake.restored != "before" {
+		t.Fatal("cover-only rewrite cannot be undone", err)
+	}
+}
+
 type rejectUpdate struct{ storage.Store }
 
 func (rejectUpdate) UpsertTrack(context.Context, domain.Track) error {

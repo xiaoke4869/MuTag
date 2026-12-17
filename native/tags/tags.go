@@ -67,6 +67,7 @@ type TagSet struct {
 type Patch struct {
 	Fields       map[string]string `json:"fields"`
 	CoverFile    string            `json:"coverFile"`
+	RewriteCover bool              `json:"rewriteCover"`
 	Lyrics       string            `json:"lyrics"`
 	Overwrite    bool              `json:"overwrite"`
 	WriteSidecar bool              `json:"writeSidecar"`

@@ -1,55 +1,26 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListMusic, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ListMusic, ListOrdered, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
 import { Cover, IconButton, Modal } from "./UI";
-import { NowPlaying } from "./NowPlaying";
-import { TagsService, PlayerService, events, type Track } from "../lib/services";
-import { playable, usePlay, useTrackCover, useTracks } from "../lib/library";
+import { usePlayer } from "./usePlayer";
+import { Slider } from "./Slider";
+import { NowPlaying, type PlayerPanel } from "./NowPlaying";
+import { PlayerService, TagsService, type Track } from "../lib/services";
+import { usePlay } from "../lib/library";
 import { useCommand } from "../lib/desktop";
-import { formatTime } from "../lib/format";
-
-export function Slider({ title, value, max, step, commit, disabled }: {
-  title: string; value: number; max: number; step: number;
-  commit: (v: number) => void; disabled?: boolean;
-}) {
-  const [draft, setDraft] = useState<number>();
-  const val = draft ?? value;
-  // Keep IPC calls out of the high-frequency pointer move path.
-  useEffect(() => {
-    if (draft === undefined) return;
-    const timer = setTimeout(() => { commit(draft); setDraft(undefined); }, 120);
-    return () => clearTimeout(timer);
-  }, [draft, commit]);
-  return <input type="range" min={0} max={max || 1} step={step} aria-label={title}
-    value={val} disabled={disabled} onChange={e => setDraft(e.target.valueAsNumber)}
-    style={{ "--range-fill": Math.min(100, val / (max || 1) * 100) + "%" } as CSSProperties} />;
-}
+import { HighlightProgress } from "./HighlightProgress";
+import { playbackErrorMessage } from "../lib/error-message";
 
 export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExpanded: (open: boolean) => void }) {
-  const client = useQueryClient();
-  const query = useQuery({
-    queryKey: ["player"], queryFn: PlayerService.state,
-    refetchInterval: q => q.state.data?.status === "playing" ? 500 : 3000, retry: false,
-  });
-  useEffect(() => events.player.on(next => { client.setQueryData(["player"], next); }), [client]);
-  const { data: tracks = [] } = useTracks();
-  const [queueOpen, setQueueOpen] = useState(false);
-  const [error, setError] = useState("");
-  const priorVolume = useRef(0.8);
-  const play = usePlay();
-  const state = query.data;
-  const playing = state?.status === "playing";
-  const current = tracks.find(t => t.id === state?.trackId);
-  const { data: ids } = useQuery<string[]>({ queryKey: ["queue"], queryFn: skipToken });
-  const defaultQueue = useMemo(() => tracks.filter(playable).map(t => t.id), [tracks]);
-  const queue = state?.queueLength && ids ? ids : defaultQueue;
-  const track = current ?? (state?.trackId ? state : tracks.find(t => t.id === queue[0]));
-  const trackId = state?.trackId || queue[0] || "";
-  const coverUrl = useTrackCover(trackId, track?.coverUrl);
+  const { query, state, tracks, track, trackId, queue, coverUrl, position, playing, duration, vol,
+    control, disabled, refresh, error, setError } = usePlayer();
   const tags = useQuery({
     queryKey: ["tagset", trackId], queryFn: () => TagsService.read(trackId),
     enabled: !!trackId && (!!state?.trackId || expanded), retry: false, gcTime: 0,
   });
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [panel, setPanel] = useState<PlayerPanel>(null);
+  const priorVolume = useRef(0.8);
   const toggleCover = useRef<HTMLButtonElement>(null);
   const [thumbnail, setThumbnail] = useState<{ left: number; bottom: number; width: number }>();
   const [closing, setClosing] = useState(false);
@@ -66,34 +37,24 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
     setExpanded(true);
   }
   function closePlayer() {
+    setPanel(null);
     setClosing(true);
     toggleCover.current?.focus({ preventScroll: true });
   }
-  const refresh = () => client.invalidateQueries({ queryKey: ["player"] });
-  const control = useMutation({
-    mutationFn: async (action: "toggle" | "next" | "prev") => {
-      if (!state?.trackId) {
-        const id = queue[action === "prev" ? queue.length - 1 : action === "next" ? 1 % queue.length : 0];
-        if (id) await play.mutateAsync({ rows: tracks, id });
-      } else await PlayerService[action]();
-    },
-    onSuccess: () => { setError(""); void refresh(); }, onError: e => setError(String(e)),
-  });
   const seek = useMutation({
     mutationFn: (v: number) => PlayerService.seek(v), onSuccess: refresh, onError: e => setError(String(e)),
   });
   const volume = useMutation({
     mutationFn: (v: number) => PlayerService.setVolume(v), onSuccess: refresh, onError: e => setError(String(e)),
   });
-  const position = state?.position ?? 0;
-  const duration = state?.duration || track?.duration || 0;
-  const vol = state?.volume ?? 0.8;
-  const disabled = !!query.error || !track || control.isPending;
+  const mode = useMutation({
+    mutationFn: (v: string) => PlayerService.setMode(v), onSuccess: refresh, onError: e => setError(String(e)),
+  });
   useCommand(action => {
-    if (action === "now-playing" && track) openPlayer();
+    if (action === "mini-error") setError("无法打开歌词小窗");
     if (action === "play" && !disabled) control.mutate("toggle");
     if (action === "queue") setQueueOpen(true);
-    if (expanded && ["search", "scan", "downloads", "songs", "albums", "artists", "inspector", "settings"].includes(action)) {
+    if (expanded && ["show-main", "search", "scan", "downloads", "songs", "albums", "artists", "inspector", "settings"].includes(action)) {
       setExpanded(false);
       toggleCover.current?.focus({ preventScroll: true });
     }
@@ -102,11 +63,15 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
     if (vol > 0) { priorVolume.current = vol; volume.mutate(0); }
     else volume.mutate(priorVolume.current);
   }
-
   const visible = expanded && !closing;
   const label = visible ? "收起播放界面" : "展开播放与歌词";
+  const playMode = state?.mode || "order";
+  const modes = ["order", "repeat", "shuffle", "single"];
+  const nextMode = modes[(modes.indexOf(playMode) + 1) % modes.length]!;
+  const modeLabel = ({ order: "顺序播放", repeat: "列表循环", shuffle: "随机播放", single: "单曲循环" } as Record<string, string>)[playMode] || "顺序播放";
   return <div className={expanded ? "player-expanded" : "player-compact"} data-paused={state?.status === "paused" || undefined}>
     {expanded && track && <NowPlaying id={trackId} track={track} coverUrl={coverUrl} tags={tags}
+      panel={panel} setPanel={setPanel}
       position={position} playing={playing} close={closePlayer}
       thumbnail={thumbnail} closing={closing} setExpanded={setExpanded}
       seek={state?.trackId && duration ? seek.mutate : undefined} />}
@@ -133,12 +98,8 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
             </IconButton>
             <IconButton title="下一首" disabled={disabled} onClick={() => control.mutate("next")}><SkipForward size={18} fill="currentColor" /></IconButton>
           </div>
-          <div className="player-progress">
-            <span>{formatTime(position)}</span>
-            <Slider key={state?.trackId} title="播放进度" value={position} max={duration} step={0.1}
-              disabled={!state?.trackId || !duration} commit={seek.mutate} />
-            <span>{formatTime(duration)}</span>
-          </div>
+          <HighlightProgress key={state?.trackId} trackId={state?.trackId || ""} duration={duration} position={position}
+            highlight={state?.highlight} active={!!state && ["playing", "paused"].includes(state.status)} seek={seek.mutate} refresh={refresh} onError={setError} />
         </div>
         <div className="player-end">
           <IconButton title={vol ? "静音" : "取消静音"} onClick={mute} disabled={!!query.error}>
@@ -146,6 +107,12 @@ export function PlayerBar({ expanded, setExpanded }: { expanded: boolean; setExp
           </IconButton>
           <Slider title="音量" value={vol} max={1} step={0.01} commit={volume.mutate} disabled={!!query.error} />
           <span className="player-divider" />
+          <IconButton title={modeLabel + "，点击切换"} aria-label={modeLabel + "，点击切换"} disabled={mode.isPending || !!query.error}
+            onClick={() => mode.mutate(nextMode)}>
+            {playMode === "order" ? <ListOrdered size={19} />
+              : playMode === "shuffle" ? <Shuffle size={19} />
+                : playMode === "single" ? <Repeat1 size={19} /> : <Repeat size={19} />}
+          </IconButton>
           <IconButton title="播放队列" aria-expanded={queueOpen} onClick={() => setQueueOpen(true)}><ListMusic size={21} /></IconButton>
           <small>{state?.queueLength || queue.length}</small>
         </div>
@@ -162,7 +129,7 @@ function Queue({ tracks, ids, current, playing }: { tracks: Track[]; ids: string
   const byId = new Map(tracks.map(track => [track.id, track]));
   const rows = ids.flatMap(id => byId.get(id) ?? []);
   return <div className="picker-list">
-    {play.error && <p role="alert">{String(play.error)}</p>}
+    {play.error && <p role="alert">{playbackErrorMessage(play.error)}</p>}
     {!rows.length && <p>暂无可播放的歌曲</p>}
     {rows.map(t => <button key={t.id} className={"picker-row " + (t.id === current ? "selected" : "")}
       disabled={play.isPending} onClick={() => play.mutate({ rows, id: t.id })}>

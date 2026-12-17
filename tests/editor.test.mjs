@@ -26,7 +26,7 @@ test("lyric writes never include draft fields or cover and only replace selected
   const text = "[00:05]new";
   const both = { embed: true, external: true };
   const lrc = lyricPatch("a", original, text, { ...both, embed: false });
-  assert.deepEqual(lrc, { trackId: "a", fields: {}, coverUrl: "", overwrite: true, lyrics: text,
+  assert.deepEqual(lrc, { trackId: "a", fields: {}, coverUrl: "", rewriteCover: false, overwrite: true, lyrics: text,
     writeSidecar: true, replaceSidecar: true, sidecarOnly: true });
   const embedded = lyricPatch("a", original, text, { ...both, external: false });
   assert.equal(embedded.lyrics, text);

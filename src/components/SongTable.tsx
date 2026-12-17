@@ -111,8 +111,11 @@ export function SongTable({ rows, selected, drafts, checks, playing, pending, so
             const t = rows[item.index]!;
             const isPlaying = t.id === playing;
             const active = selected.has(t.id);
+            const selectionStart = active && !selected.has(rows[item.index - 1]?.id ?? "");
+            const selectionEnd = active && !selected.has(rows[item.index + 1]?.id ?? "");
             return <div key={t.id} role="listitem" aria-posinset={item.index + 1} aria-setsize={rows.length}
-              className={"song-grid song " + (active ? "selected" : "")}
+              className={"song-grid song " + (active ? "selected" : "") +
+                (selectionStart ? " selection-start" : "") + (selectionEnd ? " selection-end" : "")}
               style={{ transform: "translateY(" + (item.start - 34) + "px)", height: item.size }}
               onClick={e => { scroll.current?.focus({ preventScroll: true }); select(t, e.metaKey || e.ctrlKey || checks, e.shiftKey); }}
               onDoubleClick={() => play(t)} onContextMenu={e => menu(e, t)}>

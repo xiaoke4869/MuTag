@@ -13,21 +13,23 @@ import (
 
 type Memory struct {
 	TrackEdits
-	mu        sync.RWMutex
-	tracks    map[string]domain.Track
-	trackIDs  []string
-	roots     map[string]domain.ScanRoot
-	rootIDs   []string
-	jobs      map[string]domain.Job
-	downloads map[string]domain.DownloadJob
+	mu         sync.RWMutex
+	tracks     map[string]domain.Track
+	trackIDs   []string
+	roots      map[string]domain.ScanRoot
+	rootIDs    []string
+	jobs       map[string]domain.Job
+	downloads  map[string]domain.DownloadJob
+	highlights map[string]domain.Highlight
 }
 
 func NewMemory() *Memory {
 	return &Memory{
-		tracks:    map[string]domain.Track{},
-		roots:     map[string]domain.ScanRoot{},
-		jobs:      map[string]domain.Job{},
-		downloads: map[string]domain.DownloadJob{},
+		tracks:     map[string]domain.Track{},
+		roots:      map[string]domain.ScanRoot{},
+		jobs:       map[string]domain.Job{},
+		downloads:  map[string]domain.DownloadJob{},
+		highlights: map[string]domain.Highlight{},
 	}
 }
 
@@ -132,7 +134,31 @@ func (m *Memory) ClearTracks(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	clear(m.tracks)
+	clear(m.highlights)
 	m.trackIDs = nil
+	return nil
+}
+
+func (m *Memory) RemoveTracks(ctx context.Context, ids []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	remove := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		remove[id] = struct{}{}
+		delete(m.tracks, id)
+	}
+	for id := range m.highlights {
+		if _, ok := remove[id]; ok {
+			delete(m.highlights, id)
+		}
+	}
+	kept := m.trackIDs[:0]
+	for _, id := range m.trackIDs {
+		if _, ok := remove[id]; !ok {
+			kept = append(kept, id)
+		}
+	}
+	m.trackIDs = kept
 	return nil
 }
 
@@ -297,6 +323,34 @@ func (m *Memory) ListDownloads(ctx context.Context) ([]domain.DownloadJob, error
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out, nil
+}
+
+func (m *Memory) GetHighlight(ctx context.Context, trackID string) (*domain.Highlight, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	h, ok := m.highlights[trackID]
+	if !ok {
+		return nil, nil
+	}
+	return &h, nil
+}
+func (m *Memory) SaveHighlight(ctx context.Context, h domain.Highlight) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.tracks[h.TrackID]; !ok {
+		return fmt.Errorf("track %q not found", h.TrackID)
+	}
+	if err := validateHighlight(h); err != nil {
+		return err
+	}
+	m.highlights[h.TrackID] = h
+	return nil
+}
+func (m *Memory) RemoveHighlight(ctx context.Context, trackID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.highlights, trackID)
+	return nil
 }
 
 func (m *Memory) TrackAtPath(ctx context.Context, path string) (domain.Track, bool, error) {

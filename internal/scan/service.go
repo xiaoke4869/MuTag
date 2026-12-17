@@ -92,6 +92,12 @@ func (s *ScanService) ListRoots(ctx context.Context) ([]domain.ScanRoot, error) 
 	return s.store.ListRoots(ctx)
 }
 
+func (s *ScanService) IsRunning(rootID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running[rootID] != nil
+}
+
 // WhileIdle prevents a scan starting during a library reset.
 func WhileIdle(s *ScanService, fn func() error) error {
 	s.mu.Lock()

@@ -15,6 +15,11 @@ type display struct {
 	text, tip                  string
 	width                      int
 	controls, playing, enabled bool
+	scroll                     bool
+	animation                  string
+	revision                   uint64
+	line                       int // one-based, zero for the title
+	start, end                 float64
 }
 
 func render(cfg domain.MenuBarSettings, s domain.PlayerState, cues []lyrics.Cue) (display, time.Duration) {
@@ -37,7 +42,14 @@ func render(cfg domain.MenuBarSettings, s domain.PlayerState, cues []lyrics.Cue)
 	if s.Artist != "" {
 		d.tip += " · " + s.Artist
 	}
-	if cfg.Mode == "controls" || (!d.playing && cfg.HidePaused) {
+	if cfg.Mode == "controls" {
+		return d, 0
+	}
+	if !d.playing && cfg.HidePaused {
+		// Keep the play button under the pointer when pausing and resuming.
+		if d.controls {
+			d.width = cfg.Width
+		}
 		return d, 0
 	}
 	d.width = cfg.Width
@@ -47,6 +59,26 @@ func render(cfg domain.MenuBarSettings, s domain.PlayerState, cues []lyrics.Cue)
 	}
 	index := lyrics.Current(cues, s.Position)
 	if index >= 0 {
+		d.line, d.revision = index+1, s.Revision
+		d.start, d.end = cues[index].Time, s.Duration
+		if index+1 < len(cues) {
+			d.end = cues[index+1].Time
+		}
+		d.scroll = cfg.ScrollLong && d.playing
+		d.animation = cfg.Animation
+		if d.animation == "" {
+			if cfg.Fade {
+				d.animation = "fade"
+			} else {
+				d.animation = "none"
+			}
+		}
+		if d.animation == "fade" && !cfg.Fade {
+			d.animation = "none"
+		}
+		if !d.playing {
+			d.animation = "none"
+		}
 		line := cues[index].Text
 		d.tip += "\n" + line
 		first, rest, _ := strings.Cut(line, "\n")
@@ -67,7 +99,7 @@ type controller struct {
 	state  func() domain.PlayerState
 	config func() domain.MenuBarSettings
 	load   func(context.Context, string) []lyrics.Cue
-	draw   func(display)
+	draw   func(display, float64)
 	wake   chan struct{}
 	track  atomic.Pointer[string]
 	reload atomic.Bool
@@ -89,10 +121,22 @@ func (c *controller) edited(id string) {
 	}
 }
 
+// Each request owns its reply channel. A late reply from A cannot replace B,
+// even after switching A → B → A. Release the context when the read finishes.
+func (c *controller) loadTrack(ctx context.Context, id string) (<-chan []lyrics.Cue, context.CancelFunc) {
+	request, cancel := context.WithCancel(ctx)
+	reply := make(chan []lyrics.Cue, 1)
+	go func() {
+		defer cancel()
+		reply <- c.load(request, id)
+	}()
+	return reply, cancel
+}
+
 func (c *controller) run(ctx context.Context) {
 	var current string
 	var cues []lyrics.Cue
-	var pending chan []lyrics.Cue
+	var pending <-chan []lyrics.Cue
 	var previous display
 	var tick <-chan time.Time
 	timer := time.NewTimer(time.Hour)
@@ -116,17 +160,14 @@ func (c *controller) run(ctx context.Context) {
 			current, cues, pending = id, nil, nil
 			c.track.Store(&id)
 			if id != "" {
-				var request context.Context
-				request, cancel = context.WithCancel(ctx)
-				// Each request owns its reply channel. A late reply from A
-				// cannot replace B, even after switching A → B → A.
-				pending = make(chan []lyrics.Cue, 1)
-				go func(reply chan []lyrics.Cue) { reply <- c.load(request, id) }(pending)
+				pending, cancel = c.loadTrack(ctx, id)
 			}
 		}
 		next, delay := render(cfg, state, cues)
 		if next != previous {
-			c.draw(next)
+			// Keep the moving clock out of display equality. Background
+			// checks and volume changes must not restart an animation.
+			c.draw(next, state.Position)
 			previous = next
 		}
 		timer.Stop()

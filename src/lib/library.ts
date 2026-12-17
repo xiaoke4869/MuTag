@@ -12,8 +12,8 @@ async function loadTracks(signal: AbortSignal) {
     if (page.length < 1000) return tracks;
   }
 }
-export function useTracks() {
-  return useQuery({ queryKey: ["tracks"], queryFn: ({ signal }) => loadTracks(signal), staleTime: Infinity });
+export function useTracks(enabled = true) {
+  return useQuery({ enabled, queryKey: ["tracks"], queryFn: ({ signal }) => loadTracks(signal), staleTime: Infinity });
 }
 export function useTrackCover(id: string, fallback = "") {
   // Local artwork can change without the library's coverUrl changing.

@@ -19,12 +19,12 @@ export function tagPatch(trackId: string, before: Values, values: Values, coverU
     const value = values[key].trim();
     if (value !== before[key]) fields[key] = value;
   }
-  return { trackId, fields, overwrite: true, coverUrl, lyrics: "", writeSidecar: false, sidecarOnly: false, replaceSidecar: false };
+  return { trackId, fields, overwrite: true, coverUrl, rewriteCover: false, lyrics: "", writeSidecar: false, sidecarOnly: false, replaceSidecar: false };
 }
 
 export function lyricPatch(trackId: string, original: TagSet, lyrics: string, { embed, external }: Targets, rewrite = false): TagPatch {
   const writeSidecar = external && !!lyrics && lyrics !== original.sidecar;
   const embedded = embed && !!lyrics && (lyrics !== original.embedded || rewrite);
-  return { trackId, fields: {}, coverUrl: "", overwrite: true, lyrics: embedded || writeSidecar ? lyrics : "",
+  return { trackId, fields: {}, coverUrl: "", rewriteCover: false, overwrite: true, lyrics: embedded || writeSidecar ? lyrics : "",
     writeSidecar, sidecarOnly: writeSidecar && !embedded, replaceSidecar: writeSidecar && original.hasSidecar };
 }

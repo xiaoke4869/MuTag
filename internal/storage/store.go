@@ -25,6 +25,7 @@ type Store interface {
 	ListTracks(ctx context.Context, q domain.TrackQuery) ([]domain.Track, error)
 	GetTrack(ctx context.Context, id string) (domain.Track, error)
 	UpsertTrack(ctx context.Context, t domain.Track) error
+	RemoveTracks(ctx context.Context, ids []string) error
 	ClearTracks(ctx context.Context) error
 	ListArtists(ctx context.Context) ([]domain.Artist, error)
 	ListAlbums(ctx context.Context) ([]domain.Album, error)
@@ -39,4 +40,8 @@ type Store interface {
 
 	UpsertDownload(ctx context.Context, job domain.DownloadJob) error
 	ListDownloads(ctx context.Context) ([]domain.DownloadJob, error)
+
+	GetHighlight(ctx context.Context, trackID string) (*domain.Highlight, error)
+	SaveHighlight(ctx context.Context, highlight domain.Highlight) error
+	RemoveHighlight(ctx context.Context, trackID string) error
 }

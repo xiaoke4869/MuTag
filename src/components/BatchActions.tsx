@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, LoaderCircle } from "lucide-react";
 import { Modal, QueryState } from "./UI";
 import { isPreview, SettingsService, TagsService, type TagPatch, type Track } from "../lib/services";
-import { sourceName, timedLyrics, bestMatch, candidatePatch, nameFields, renamePlan, tagLabels, type TagKey } from "../lib/track-utils";
+import { sourceName, timedLyrics, bestMatch, candidatePatch, batchCoverPatch, nameFields, renamePlan, tagLabels, type TagKey } from "../lib/track-utils";
 
 type Props = { tracks: Track[]; close: () => void };
 type Result = { text: string; error?: boolean; patch?: TagPatch; written?: boolean };
@@ -15,6 +15,7 @@ export function BatchMatch({ tracks, close }: Props) {
   const settings = useQuery({ queryKey: ["settings"], queryFn: SettingsService.get });
   const [withLyrics, setWithLyrics] = useState(false);
   const [withTags, setWithTags] = useState(true);
+  const [withCover, setWithCover] = useState(true);
   const [tagSource, setTagSource] = useState("");
   const [lyricSource, setLyricSource] = useState("");
   const providers = settings.data?.providers.filter(p => p.enabled) || [];
@@ -38,7 +39,7 @@ export function BatchMatch({ tracks, close }: Props) {
         if (t.status === "missing") throw new Error("文件缺失");
         const tags = await TagsService.read(t.id);
         const notes: string[] = [], changes: string[] = [];
-        const patch: TagPatch = { trackId: t.id, fields: {}, lyrics: "", overwrite, coverUrl: "", writeSidecar: false,
+        const patch: TagPatch = { trackId: t.id, fields: {}, lyrics: "", overwrite, coverUrl: "", rewriteCover: false, writeSidecar: false,
           sidecarOnly: false, replaceSidecar: false };
         let preferred = "";
         if (withTags) {
@@ -53,8 +54,11 @@ export function BatchMatch({ tracks, close }: Props) {
             });
             patch.fields = candidatePatch(t.id, { ...c, fields }, new Set(fields.map(f => f.key)), overwrite, false).fields;
             for (const f of fields) if (patch.fields[f.key]) changes.push(f.label + " " + (f.current ? f.current + " → " : "") + f.proposed);
-            if (changes.length) notes.push(sourceName(c.provider) + " " + Math.round(c.score * 100) + "%");
           } else notes.push(result.items[0]?.review || "无可信标签");
+          Object.assign(patch, batchCoverPatch(c, tags.hasCover, providers.map(p => p.id), withCover));
+          if (patch.coverUrl) changes.push(tags.hasCover ? "写入匹配封面，覆盖已有封面" : "新增内嵌封面");
+          else if (patch.rewriteCover) changes.push("重新写入现有内嵌封面");
+          if (c && changes.length) notes.push(sourceName(c.provider) + " " + Math.round(c.score * 100) + "%");
         }
         if (withLyrics && !tags.embedded && !tags.hasSidecar && !cancel.current) {
           try {
@@ -96,9 +100,12 @@ export function BatchMatch({ tracks, close }: Props) {
   return <Modal title={"批量自动匹配 · " + tracks.length + " 首"} close={close} busy={busy} className="batch-dialog">
     <QueryState query={settings}>
       <p>{isPreview ? "浏览器使用示例结果" : "按所选来源逐首查询"}，匹配度至少 {Math.round(threshold * 100)}%。
-        {overwrite ? "允许覆盖已有标签，写入前请核对变更。" : "只补空字段，确认后写入。"}</p>
+        {overwrite ? "文字标签允许覆盖，写入前请核对变更。" : "文字标签只补空字段，确认后写入。"}
+        {withTags && withCover && "封面会重新写入，即使文字标签未变化。"}</p>
       {phase === "start" && <>
         <label className="check-row"><input type="checkbox" checked={withTags} onChange={e => setWithTags(e.target.checked)} />匹配标签</label>
+        {withTags && <label className="check-row"><input type="checkbox" checked={withCover}
+          onChange={e => setWithCover(e.target.checked)} />匹配并写入封面，已有封面也重新写入</label>}
         {withTags && <Select label="批量标签来源" value={tagSource} onChange={setTagSource}
           options={[
             { value: "", label: "全部标签来源" },

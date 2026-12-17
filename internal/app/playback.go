@@ -54,15 +54,11 @@ func (a *App) installPlayback(win *mygo.Window) func() {
 		switch action {
 		case "quit":
 			mygo.App.Quit()
-		case "now-playing", "settings":
+		case "show-main", "settings":
 			if win.IsDestroyed() {
 				return
 			}
-			mygo.App.Focus()
-			if win.IsMinimized() {
-				win.Restore()
-			}
-			win.Show()
+			mygo.RunOnMain(a.desktop.restoreMain)
 			_ = commandEvent.Emit(win, action)
 		default:
 			enqueue(playbackCommand{action: action})

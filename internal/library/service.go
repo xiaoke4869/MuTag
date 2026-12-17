@@ -34,6 +34,22 @@ func (s *LibraryService) ClearTracks(ctx context.Context) error {
 	})
 }
 
+// RemoveTracks removes tracks from the index while keeping their files intact.
+func (s *LibraryService) RemoveTracks(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return scan.WhileIdle(s.scanner, func() error {
+		unlock := s.store.LockTrackChanges()
+		defer unlock()
+		if err := s.store.RemoveTracks(ctx, ids); err != nil {
+			return err
+		}
+		player.RemoveTracks(s.player, ids)
+		return nil
+	})
+}
+
 func (s *LibraryService) Stats(ctx context.Context) (domain.Stats, error) {
 	return s.store.Stats(ctx)
 }

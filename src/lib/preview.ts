@@ -1,5 +1,5 @@
 import type {
-  AppSettings, DownloadEvent, DownloadJob, MusicPage, MusicResult, LibraryEvent, PlayerState, ScanEvent,
+  AppSettings, Highlight, DownloadEvent, DownloadJob, MusicPage, MusicResult, LibraryEvent, PlayerState, ScanEvent,
   ScanRoot, LyricSearch, TagSearch, TagCandidate, TagPatch, TagSet, Track, TrackQuery,
 } from "../mygo";
 
@@ -45,8 +45,22 @@ const initial: PreviewTrack[] = [
   song("afterglow", "Last Light", "Luca Marin", "Afterglow", "Electronic", 2024, 215, "FLAC", 5),
 ];
 let tracks = initial;
+// Browser highlights persist locally; desktop highlights live in SQLite.
+const highlights = new Map<string, Highlight>();
+try {
+ const stored: unknown = JSON.parse(localStorage.getItem("mutag-highlights") || "[]");
+ if (Array.isArray(stored)) for (const h of stored) {
+  const t = tracks.find(t => t.id === h?.trackId);
+  if (t && Number.isFinite(h.start) && Number.isFinite(h.end) && h.start >= 0 && h.end > h.start && h.end <= t.duration) highlights.set(h.trackId, { trackId:h.trackId,start:h.start,end:h.end });
+ }
+} catch { /* Local storage can be unavailable. */ }
+function persistHighlights() { try { localStorage.setItem("mutag-highlights", JSON.stringify([...highlights.values()])); } catch { /* Session only. */ } }
+let savedPlayHighlights = true;
+try { savedPlayHighlights = localStorage.getItem("mutag-play-highlights") !== "false"; } catch { /* Session only. */ }
 let settings: AppSettings = {
-  menuBar: { enabled: false, mode: "both", width: 200, translation: false, hidePaused: false, titleOnly: false },
+ playHighlights: savedPlayHighlights,
+  menuBar: { enabled: false, keepRunning: false, mode: "both", width: 200, scrollLong: false, fade: true, animation: "fade",
+    translation: false, hidePaused: false, titleOnly: false },
   providers: [
     { id: "musicbrainz", name: "MusicBrainz", enabled: true, apiKey: "", baseUrl: "https://musicbrainz.org/ws/2" },
     { id: "coverart", name: "Cover Art Archive", enabled: true, apiKey: "", baseUrl: "https://coverartarchive.org" },
@@ -54,7 +68,7 @@ let settings: AppSettings = {
     { id: "lrclib", name: "LRCLIB", enabled: true, apiKey: "", baseUrl: "https://lrclib.net/api" },
   ],
   writePolicy: "fill-empty", id3Version: "2.3", coverMaxSize: 1200,
-  writeLrc: true, concurrency: 4, downloadDir: "~/Downloads/MuTag", autoApplyScore: 0.92,
+  writeLrc: true, concurrency: 4, downloadDir: "~/Download", autoApplyScore: 0.92,
 };
 function event<T>() {
   const listeners = new Set<(data: T) => void>();
@@ -73,10 +87,23 @@ function track(id: string): PreviewTrack {
 }
 export const LibraryService = {
   async listTracks(q: TrackQuery) { return tracks.slice(q.offset, q.offset + q.limit); },
+  async removeTracks(ids: string[]) {
+    const removed = new Set(ids);
+    tracks = tracks.filter(t => !removed.has(t.id));
+    for (const id of removed) highlights.delete(id);
+    persistHighlights();
+    queue = queue.filter(id => !removed.has(id));
+    if (removed.has(state.trackId)) {
+      stopSource();
+      state = { ...initialPlayer, volume: state.volume };
+      notify();
+    }
+  },
   async clearTracks() {
-    source?.stop();
-    source = undefined;
+    stopSource();
     tracks = [];
+    highlights.clear();
+    persistHighlights();
     queue = [];
     snapshots.clear();
     state = { ...initialPlayer, volume: state.volume };
@@ -87,21 +114,50 @@ export const LibraryService = {
 // A quiet synthesized arpeggio lets play, seek, mute and queue controls work
 // offline. It only starts in response to a play gesture.
 let queue: string[] = [];
+let mode: "order" | "repeat" | "shuffle" | "single" = "order";
+let shuffleRemaining: number[] = [];
 const initialPlayer: PlayerState = {
   trackId: "", title: "", artist: "", album: "", coverUrl: "", status: "stopped",
-  position: 0, duration: 0, volume: 0.8, queueIndex: 0, queueLength: 0,
+  highlight: null, position: 0, duration: 0, volume: 0.8, queueIndex: 0, queueLength: 0, mode: "order",
 };
 let state = { ...initialPlayer };
 let audio: AudioContext | undefined;
 let gain: GainNode | undefined;
 let source: AudioBufferSourceNode | undefined;
 let start = 0;
+let soundGeneration = 0;
+function stopSource() {
+ soundGeneration++;
+ if (source) { source.onended=null; source.stop(); source=undefined; }
+}
+function bounds() { return settings.playHighlights && state.highlight ? state.highlight : { start:0, end:state.duration }; }
+function constrain(position: number) {
+ const range=bounds();
+ return position < range.start || position >= range.end ? range.start : position;
+}
+async function applyRange() {
+ state.highlight = highlights.get(state.trackId) || null;
+ const position = constrain(state.status === "playing" && audio ? audio.currentTime-start : state.position);
+ if (state.status === "playing") await sound(position);
+ else { state.position=position; notify(); }
+}
+
 
 function notify() { events.player.emit({ ...state }); }
+function resetShuffle(includeCurrent = false) {
+  shuffleRemaining = queue.map((_, i) => i).filter(i => includeCurrent || i !== state.queueIndex);
+  for (let i = shuffleRemaining.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffleRemaining[i], shuffleRemaining[j]] = [shuffleRemaining[j]!, shuffleRemaining[i]!];
+  }
+}
 async function sound(position: number) {
+  stopSource();
+  const generation=soundGeneration;
   audio ??= new AudioContext();
   await audio.resume();
-  source?.stop();
+  if (generation !== soundGeneration) return;
+  position=constrain(position);
   if (!gain) {
     gain = audio.createGain();
     gain.connect(audio.destination);
@@ -122,7 +178,14 @@ async function sound(position: number) {
   source.buffer = buffer;
   source.loop = true;
   source.connect(gain);
+  const active=source;
+  source.onended=() => {
+   if (source!==active || state.status!=="playing") return;
+   source=undefined;
+   void (mode==="single" ? play(state.trackId) : PlayerService.next());
+  };
   source.start(0, position % 4);
+  source.stop(audio.currentTime + Math.max(0, bounds().end-position));
   start = audio.currentTime - position;
   state = { ...state, position, status: "playing" };
   notify();
@@ -132,34 +195,93 @@ async function play(id: string) {
   state = {
     ...state, trackId: id, title: t.title, artist: t.artist, album: t.album, coverUrl: t.coverUrl,
     duration: t.duration, queueIndex: queue.indexOf(id), queueLength: queue.length,
+    mode, highlight: highlights.get(id) || null,
   };
   await sound(0);
   return { ...state };
 }
 export const PlayerService = {
+  async saveHighlight(trackId: string, start: number, end: number) {
+    if (state.trackId !== trackId || !["playing", "paused"].includes(state.status)) throw new Error("歌曲已切换，请重新选择高光片段");
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > state.duration) throw new Error("无效的高光片段");
+    highlights.set(trackId, { trackId, start, end }); persistHighlights();
+    if (settings.playHighlights) await applyRange();
+    else { state.highlight={ trackId,start,end }; notify(); }
+  },
+  async removeHighlight(trackId: string) {
+    highlights.delete(trackId); persistHighlights();
+    if (state.trackId === trackId) {
+      if (settings.playHighlights && state.highlight) await applyRange();
+      else { state.highlight=null; notify(); }
+    }
+  },
   async state() {
     if (state.status === "playing" && audio) {
       state.position = audio.currentTime - start;
-      if (state.position >= state.duration) return PlayerService.next();
+      state.position = Math.min(state.position, bounds().end);
     }
     return { ...state };
   },
   async setQueue(ids: string[], index: number) {
     queue = ids;
     state = { ...state, queueIndex: index, queueLength: ids.length };
+    resetShuffle();
+  },
+  async setMode(next: string) {
+    if (!["order", "repeat", "shuffle", "single"].includes(next)) throw new Error("无效的播放模式");
+    mode = next as typeof mode;
+    state = { ...state, mode };
+    resetShuffle();
+    notify();
   },
   play,
   async toggle() {
+    if (!state.trackId && queue.length) return play(queue[state.queueIndex] || queue[0]!);
     if (state.status === "playing") {
-      source?.stop();
+      stopSource();
       state.position = audio!.currentTime - start;
       state.status = "paused";
       notify();
+    } else if (state.status === "stopped" && mode === "shuffle" && queue.length) {
+      resetShuffle(true);
+      const index = shuffleRemaining.shift()!;
+      return play(queue[index]!);
     } else await sound(state.position);
   },
-  async next() { return play(queue[(state.queueIndex + 1) % queue.length]!); },
+  async next() {
+    if (!queue.length) throw new Error("队列为空");
+    if (mode === "shuffle") {
+      if (queue.length === 1) {
+        stopSource();
+        state = { ...state, status: "stopped", position: 0 };
+        notify();
+        return { ...state };
+      }
+      if (!shuffleRemaining.length) {
+        stopSource();
+        state = { ...state, status: "stopped", position: 0 };
+        notify();
+        return { ...state };
+      }
+      const index = shuffleRemaining.shift()!;
+      return play(queue[index]!);
+    }
+    if (state.queueIndex + 1 >= queue.length) {
+      if (mode !== "repeat") {
+        stopSource();
+        state = { ...state, status: "stopped", position: 0 };
+        notify();
+        return { ...state };
+      }
+      return play(queue[0]!);
+    }
+    return play(queue[state.queueIndex + 1]!);
+  },
   async prev() { return play(queue[(state.queueIndex - 1 + queue.length) % queue.length]!); },
   async seek(position: number) {
+    if (!Number.isFinite(position)) throw new Error("无效的播放位置");
+    const range = bounds();
+    position = Math.max(range.start, Math.min(position, Math.max(range.start,range.end - 0.001)));
     if (state.status === "playing") await sound(position);
     else { state.position = position; notify(); }
   },
@@ -170,6 +292,10 @@ type PreviewTrack = Track & { comment?: string; lyrics?: string; sidecar?: strin
 const snapshots = new Map<string, PreviewTrack>();
 const labels = { title: "标题", artist: "艺术家", album: "专辑", albumArtist: "专辑艺术家", genre: "流派", year: "年份", trackNo: "音轨号", discNo: "碟号" };
 export const TagsService = {
+  async playbackText(id: string) {
+    const t = track(id);
+    return { embedded: t.lyrics || "", sidecar: t.sidecar || "", source: "" };
+  },
   async cover(id: string) {
     const { album, coverUrl } = track(id);
     if (coverUrl) return coverUrl;
@@ -229,7 +355,12 @@ export const TagsService = {
   async apply(patch: TagPatch) {
     const t = track(patch.trackId);
     snapshots.set(t.id, t);
-    const next = { ...t, coverUrl: patch.coverUrl || t.coverUrl, lyrics: patch.sidecarOnly ? t.lyrics : patch.lyrics || t.lyrics, sidecar: patch.writeSidecar ? patch.lyrics : t.sidecar };
+    const next = {
+      ...t,
+      coverUrl: patch.coverUrl && (patch.overwrite || patch.rewriteCover || !t.coverUrl) ? patch.coverUrl : t.coverUrl,
+      lyrics: patch.sidecarOnly ? t.lyrics : patch.lyrics || t.lyrics,
+      sidecar: patch.writeSidecar ? patch.lyrics : t.sidecar,
+    };
     for (const [key, value] of Object.entries(patch.fields)) {
       if (!patch.overwrite && t[key as keyof Track]) continue;
       Object.assign(next, { [key]: typeof t[key as keyof Track] === "number" ? Number(value) : value });
@@ -266,8 +397,13 @@ export const DownloadService = {
   async cancel(_id: string) { throw new Error("没有正在进行的下载。"); },
 };
 export const SettingsService = {
-  async get() { return settings; },
-  async save(next: AppSettings) { settings = { ...next, downloadDir: next.downloadDir.trim() || "~/Downloads/MuTag" }; },
+  async get() { return structuredClone(settings); },
+  async save(next: AppSettings) {
+    const changed=settings.playHighlights!==next.playHighlights;
+    settings = structuredClone({ ...next, downloadDir: next.downloadDir.trim() || "~/Download" });
+    try { localStorage.setItem("mutag-play-highlights", String(settings.playHighlights)); } catch { /* Session only. */ }
+    if (changed && state.highlight) await applyRange();
+  },
 };
 export const SystemService = {
   async info() { return { os: "浏览器", arch: "演示", goVersion: "—", appVersion: "0.1.0", storage: "preview", userData: "当前页面", cache: "—" }; },

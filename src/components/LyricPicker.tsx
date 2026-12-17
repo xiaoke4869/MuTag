@@ -9,7 +9,8 @@ import type { LyricSource } from "../lib/tag-refresh";
 import { currentCue, parseLyrics } from "../lib/playback-lyrics";
 import { formatTime } from "../lib/format";
 import { playable, usePlay } from "../lib/library";
-import { Slider } from "./PlayerBar";
+import { playbackErrorMessage } from "../lib/error-message";
+import { Slider } from "./Slider";
 
 export type LyricDraft = Targets & {
   selection: string;
@@ -190,6 +191,6 @@ function Reader({ text, label, track, rows }: { text: string; label: string; tra
       <Slider title="歌词预览进度" value={position} max={duration} step={0.1} disabled={disabled || !duration} commit={seek.mutate} />
       <span>{formatTime(duration)}</span>
     </div>
-    {(play.error || seek.error) && <p className="error" role="alert">{String(play.error || seek.error)}</p>}
+    {(play.error || seek.error) && <p className="error" role="alert">{playbackErrorMessage(play.error || seek.error)}</p>}
   </>;
 }

@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { Music2, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import type { Track } from "../mygo";
 
 export function IconButton({ title, className = "", ...props }: ComponentProps<"button"> & { title: string }) {
   return <button type="button" title={title} aria-label={title} className={"icon-button " + className} {...props} />;
 }
 
+const DEFAULT_COVER = "/cover-default.svg";
+
 export function Cover({ track, className = "" }: {
   track?: Pick<Track, "coverUrl" | "title">; className?: string;
 }) {
   const [broken, setBroken] = useState("");
   const url = track?.coverUrl;
+  const showDefault = !url || url === broken;
   return <span className={"cover " + className} aria-hidden="true">
-    {url && url !== broken
-      ? <img src={url} alt="" loading="lazy" onError={() => setBroken(url)} />
-      : <Music2 size="45%" strokeWidth={1.5} />}
+    {showDefault
+      ? <img src={DEFAULT_COVER} alt="" loading="lazy" />
+      : <img src={url} alt="" loading="lazy" onError={() => setBroken(url)} />}
   </span>;
 }
 

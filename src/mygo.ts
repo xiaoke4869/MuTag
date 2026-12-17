@@ -13,6 +13,7 @@ export interface Album {
 }
 
 export interface AppSettings {
+  playHighlights: boolean;
   menuBar: MenuBarSettings;
   providers: ProviderSetting[];
   writePolicy: string;
@@ -54,6 +55,12 @@ export interface DownloadJob {
   updatedAt: string;
 }
 
+export interface Highlight {
+  trackId: string;
+  start: number;
+  end: number;
+}
+
 export interface Job {
   id: string;
   type: string;
@@ -90,8 +97,12 @@ export interface LyricSearch {
 
 export interface MenuBarSettings {
   enabled: boolean;
+  keepRunning: boolean;
   mode: string;
   width: number;
+  scrollLong: boolean;
+  fade: boolean;
+  animation: string;
   translation: boolean;
   hidePaused: boolean;
   titleOnly: boolean;
@@ -113,7 +124,15 @@ export interface MusicResult {
   quality: string;
 }
 
+/** PlaybackText also carries the session's last write target to a new WebView. */
+export interface PlaybackText {
+  embedded: string;
+  sidecar: string;
+  source: string;
+}
+
 export interface PlayerState {
+  highlight: Highlight | null;
   trackId: string;
   title: string;
   artist: string;
@@ -125,6 +144,7 @@ export interface PlayerState {
   volume: number;
   queueIndex: number;
   queueLength: number;
+  mode: string;
 }
 
 export interface ProviderSetting {
@@ -208,6 +228,7 @@ export interface TagPatch {
   trackId: string;
   fields: Record<string, string>;
   coverUrl: string;
+  rewriteCover: boolean;
   lyrics: string;
   overwrite: boolean;
   writeSidecar: boolean;
@@ -280,6 +301,8 @@ export const LibraryService = {
   listAlbums: bind<[], Album[]>("LibraryService.ListAlbums", () => []),
   listArtists: bind<[], Artist[]>("LibraryService.ListArtists", () => []),
   listTracks: bind<[TrackQuery], Track[]>("LibraryService.ListTracks", (query: TrackQuery) => [query]),
+  /** RemoveTracks removes tracks from the index while keeping their files intact. */
+  removeTracks: bind<[string[]], void>("LibraryService.RemoveTracks", (ids: string[]) => [ids]),
   stats: bind<[], Stats>("LibraryService.Stats", () => []),
 } as const;
 
@@ -288,6 +311,7 @@ export const ScanService = {
   cancel: bind<[string], void>("ScanService.Cancel", (rootID: string) => [rootID]),
   chooseDirectories: bind<[], string[]>("ScanService.ChooseDirectories", () => []),
   chooseDirectory: bind<[], string>("ScanService.ChooseDirectory", () => []),
+  isRunning: bind<[string], boolean>("ScanService.IsRunning", (rootID: string) => [rootID]),
   listRoots: bind<[], ScanRoot[]>("ScanService.ListRoots", () => []),
   /** RemoveRoot forgets the scan location only. Indexed tracks and files stay intact. */
   removeRoot: bind<[string], void>("ScanService.RemoveRoot", (rootID: string) => [rootID]),
@@ -312,6 +336,7 @@ export const TagsService = {
   enableNative: bind<[], void>("TagsService.EnableNative", () => []),
   fetchLyrics: bind<[string], string>("TagsService.FetchLyrics", (id: string) => [id]),
   lyrics: bind<[string, string, string], string>("TagsService.Lyrics", (title: string, artist: string, album: string) => [title, artist, album]),
+  playbackText: bind<[string], PlaybackText>("TagsService.PlaybackText", (id: string) => [id]),
   read: bind<[string], TagSet>("TagsService.Read", (trackID: string) => [trackID]),
   release: bind<[string, string, string, string, string], TagCandidate>("TagsService.Release", (id: string, title: string, artist: string, album: string, candidateID: string) => [id, title, artist, album, candidateID]),
   /**
@@ -339,8 +364,12 @@ export const PlayerService = {
   pause: bind<[], void>("PlayerService.Pause", () => []),
   play: bind<[string], PlayerState>("PlayerService.Play", (trackID: string) => [trackID]),
   prev: bind<[], PlayerState>("PlayerService.Prev", () => []),
+  removeHighlight: bind<[string], void>("PlayerService.RemoveHighlight", (trackID: string) => [trackID]),
   resume: bind<[], void>("PlayerService.Resume", () => []),
+  /** SaveHighlight checks the active track while holding the same lock as a switch. */
+  saveHighlight: bind<[string, number, number], void>("PlayerService.SaveHighlight", (trackID: string, start: number, end: number) => [trackID, start, end]),
   seek: bind<[number], void>("PlayerService.Seek", (seconds: number) => [seconds]),
+  setMode: bind<[string], void>("PlayerService.SetMode", (mode: string) => [mode]),
   setQueue: bind<[string[], number], void>("PlayerService.SetQueue", (ids: string[], start: number) => [ids, start]),
   setVolume: bind<[number], void>("PlayerService.SetVolume", (volume: number) => [volume]),
   state: bind<[], PlayerState>("PlayerService.State", () => []),
@@ -355,7 +384,14 @@ export const SettingsService = {
 
 /** DesktopService keeps the main window's close guard on the UI thread. */
 export const DesktopService = {
+  miniPlayerReady: bind<[], void>("DesktopService.MiniPlayerReady", () => []),
+  /**
+   * All window references are owned by the UI thread. The mini window has its
+   * own saved bounds and remains independent of the main window's visibility.
+   */
+  openMiniPlayer: bind<[boolean], void>("DesktopService.OpenMiniPlayer", (pinned: boolean) => [pinned]),
   setDrafts: bind<[boolean], void>("DesktopService.SetDrafts", (dirty: boolean) => [dirty]),
+  showMainWindow: bind<[], void>("DesktopService.ShowMainWindow", () => []),
 } as const;
 
 export const JobsService = {
@@ -372,4 +408,5 @@ export const events = {
   download: event<DownloadEvent>("download"),
   library: event<LibraryEvent>("library"),
   command: event<string>("command"),
+  miniHover: event<boolean>("mini-hover"),
 } as const;

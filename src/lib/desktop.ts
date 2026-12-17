@@ -16,6 +16,15 @@ export function usePreference<T>(key: string, fallback: T) {
   useEffect(() => {
     try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* Session only. */ }
   }, [value, name]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || (event.key !== name && event.key !== null)) return;
+      try { set(event.newValue === null ? fallback : JSON.parse(event.newValue) as T); }
+      catch { /* Ignore malformed preferences from other windows. */ }
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [name, fallback]);
   return [value, set] as const;
 }
 

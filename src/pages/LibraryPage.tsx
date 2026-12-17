@@ -10,10 +10,12 @@ import {
 } from "lucide-react";
 import { Cover, IconButton, Modal, QueryState, SearchBox } from "../components/UI";
 import { SongMenu, type MenuPosition } from "../components/SongMenu";
+import { TrackInfoPopover } from "../components/TrackInfoPopover";
 import { clearDrafts, TagEditor, useDrafts } from "../components/TagEditor";
 import { BatchMatch, RenameFiles } from "../components/BatchActions";
 import { LibraryService, PlayerService, type Track } from "../lib/services";
 import { playable, usePlay, useTracks } from "../lib/library";
+import { playbackErrorMessage } from "../lib/error-message";
 import { albumGroups, filterTracks, type SortKey } from "../lib/track-utils";
 
 
@@ -38,9 +40,11 @@ export function LibraryPage() {
   const [size, setSize] = usePreference("album-size", 165);
   const anchor = useRef("");
   const [menu, setMenu] = useState<MenuPosition>();
+  const [trackInfo, setTrackInfo] = useState<{ track: Track; x: number; y: number }>();
   const [dialog, show] = useState<{ kind: "batch" | "rename"; tracks: Track[] }>();
   const close = () => show(undefined);
   const play = usePlay();
+  const playError = play.error ? playbackErrorMessage(play.error) : "";
   const client = useQueryClient();
   const [confirmClear, setConfirmClear] = useState(false);
   const clear = useMutation({
@@ -57,6 +61,18 @@ export function LibraryPage() {
       update({ search: "", format: "all" });
       play.reset();
       setConfirmClear(false);
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (ids: string[]) => LibraryService.removeTracks(ids),
+    onSuccess: async (_, ids) => {
+      clearDrafts(ids);
+      await client.invalidateQueries({ queryKey: ["tracks"] });
+      await client.invalidateQueries({ queryKey: ["player"] });
+      setSelected(new Set());
+      setCursor("");
+      anchor.current = "";
+      client.removeQueries({ queryKey: ["tag-result"] });
     },
   });
   const { data: playing } = useQuery({
@@ -176,8 +192,11 @@ export function LibraryPage() {
           <Cover track={g.rows[0]} />{g.name}
         </button>)}
       </div>}
-      {play.error && <div className="banner error" role="alert">播放失败，{String(play.error)}
+      {play.error && <div className="banner error" role="alert">
+        {playError.startsWith("文件不存在：") ? playError : `播放失败，${playError}`}
         <IconButton title="关闭提示" onClick={play.reset}><X size={16} /></IconButton></div>}
+      {remove.error && <div className="banner error" role="alert">移出列表失败，{String(remove.error)}
+        <IconButton title="关闭提示" onClick={() => remove.reset()}><X size={16} /></IconButton></div>}
       <QueryState query={library}>
         {group && !collection ? <div className="empty-state">分组内容已变化<Link className="button secondary" to="/" search={{ view }}>返回分组</Link></div>
         : !rows.length ? <div className="empty-state">
@@ -200,12 +219,16 @@ export function LibraryPage() {
     }} />}
     {menu && <SongMenu position={menu} count={targets.length} close={() => setMenu(undefined)}
       clear={view ? undefined : () => { clear.reset(); setConfirmClear(true); }}
+      remove={menu.track || chosen.length ? () => remove.mutate(
+        (menu.track && !selected.has(menu.track.id) ? [menu.track] : chosen).map(t => t.id)) : undefined}
+      removeCount={menu.track && !selected.has(menu.track.id) ? 1 : chosen.length}
       playing={playing === menu.track?.id} play={playTrack} action={kind => {
         if (kind === "edit") openEditor(menu.track);
         else show({ kind, tracks: targets });
-      }} />}
+      }} fileInfo={(track, position) => setTrackInfo({ track, ...position })} />}
+    {trackInfo && <TrackInfoPopover track={trackInfo.track} position={trackInfo} close={() => setTrackInfo(undefined)} />}
     {confirmClear && <Modal title="清空全部歌曲？" busy={clear.isPending} close={() => setConfirmClear(false)}>
-      <p>将从音乐库移除全部 {all?.length} 首歌曲，停止播放并清空播放队列。保留本地文件和扫描目录，重新扫描即可导入。</p>
+      <p>将从音乐库移除全部 {all?.length} 首歌曲及其高光片段，停止播放并清空播放队列。保留本地文件和扫描目录，重新扫描即可导入歌曲。</p>
       <p>仅保存在曲库中的标签修改和撤销记录会一并清除。</p>
       {!!drafts.size && <p className="warn">{drafts.size} 首歌曲的未写入草稿将丢失。</p>}
       {clear.error && <p role="alert" className="error">{String(clear.error)}</p>}

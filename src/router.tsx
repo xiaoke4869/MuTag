@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 
 import { AppShell } from "./components/AppShell";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -44,6 +44,10 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export const router = createRouter({ routeTree });
+
+export function MainWindow() {
+  return <RouterProvider router={router} />;
+}
 
 declare module "@tanstack/react-router" {
   interface Register {

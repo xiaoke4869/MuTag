@@ -27,11 +27,13 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 export function useDrafts() { return useSyncExternalStore(subscribe, () => dirty); }
-export function clearDrafts() {
+export function clearDrafts(ids?: string[]) {
   if (!drafts.size) return;
-  drafts.clear();
-  dirty = new Set();
-  reportDrafts(false);
+  if (ids) ids.forEach(id => drafts.delete(id));
+  else drafts.clear();
+  const hadDrafts = dirty.size > 0;
+  dirty = new Set(drafts.keys());
+  if (hadDrafts !== !!dirty.size) reportDrafts(!!dirty.size);
   listeners.forEach(listener => listener());
 }
 function remember(id: string, value?: Draft) {

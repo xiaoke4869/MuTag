@@ -13,10 +13,12 @@ import (
 )
 
 type SettingsService struct {
-	mu           sync.RWMutex
-	path         string
-	cur          domain.AppSettings
-	onMenuChange func()
+	saveMu           sync.Mutex
+	mu               sync.RWMutex
+	path             string
+	cur              domain.AppSettings
+	onMenuChange     func()
+	onPlaybackChange func(bool)
 }
 
 func New(userDataDir string) *SettingsService {
@@ -29,7 +31,7 @@ func New(userDataDir string) *SettingsService {
 func downloadDir(dir string) (string, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		dir = "~/Downloads/MuTag"
+		dir = "~/Download"
 	}
 	if strings.HasPrefix(dir, "~/") {
 		home, err := os.UserHomeDir()
@@ -52,6 +54,18 @@ func normalizeMenuBar(m domain.MenuBarSettings) domain.MenuBarSettings {
 		m.Width = 200
 	}
 	m.Width = min(360, max(100, m.Width))
+	if m.Animation == "" {
+		if m.Fade {
+			m.Animation = "fade"
+		} else {
+			m.Animation = "none"
+		}
+	}
+	switch m.Animation {
+	case "none", "fade", "bounce", "focus", "slide":
+	default:
+		m.Animation = "fade"
+	}
 	return m
 }
 
@@ -62,11 +76,19 @@ func OnMenuChange(s *SettingsService, wake func()) {
 	s.onMenuChange = wake
 }
 
+// OnPlaybackChange runs after a preference is saved, outside the settings lock.
+func OnPlaybackChange(s *SettingsService, fn func(bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPlaybackChange = fn
+}
+
 func defaults() domain.AppSettings {
 	dir, _ := downloadDir("")
 	return domain.AppSettings{
-		MenuBar:     normalizeMenuBar(domain.MenuBarSettings{}),
-		DownloadDir: dir,
+		PlayHighlights: true,
+		MenuBar:        normalizeMenuBar(domain.MenuBarSettings{Fade: true}),
+		DownloadDir:    dir,
 		Providers: []domain.ProviderSetting{
 			{ID: "musicbrainz", Name: "MusicBrainz", Enabled: true, BaseURL: "https://musicbrainz.org/ws/2"},
 			{ID: "coverart", Name: "Cover Art Archive", Enabled: true, BaseURL: "https://coverartarchive.org"},
@@ -87,7 +109,7 @@ func (s *SettingsService) load() {
 	if err != nil {
 		return
 	}
-	var loaded domain.AppSettings
+	loaded := domain.AppSettings{MenuBar: s.cur.MenuBar, PlayHighlights: s.cur.PlayHighlights}
 	if json.Unmarshal(data, &loaded) == nil {
 		dir, err := downloadDir(loaded.DownloadDir)
 		if err != nil {
@@ -113,8 +135,10 @@ func (s *SettingsService) Get() domain.AppSettings {
 }
 
 func (s *SettingsService) Save(next domain.AppSettings) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// Keep concurrent saves and their callbacks in order. Audio reloads may
+	// read settings during a tag write, so callbacks must not hold mu.
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	if next.Concurrency <= 0 {
 		next.Concurrency = 4
 	}
@@ -138,10 +162,17 @@ func (s *SettingsService) Save(next domain.AppSettings) error {
 		return err
 	}
 	next.Providers = slices.Clone(next.Providers)
+	s.mu.Lock()
 	changed := next.MenuBar != s.cur.MenuBar
+	playbackChanged := next.PlayHighlights != s.cur.PlayHighlights
 	s.cur = next
-	if changed && s.onMenuChange != nil {
-		s.onMenuChange()
+	onPlaybackChange, onMenuChange := s.onPlaybackChange, s.onMenuChange
+	s.mu.Unlock()
+	if playbackChanged && onPlaybackChange != nil {
+		onPlaybackChange(next.PlayHighlights)
+	}
+	if changed && onMenuChange != nil {
+		onMenuChange()
 	}
 	return nil
 }

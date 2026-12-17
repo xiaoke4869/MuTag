@@ -198,3 +198,80 @@ func TestMP3LyricFrames(t *testing.T) {
 		})
 	}
 }
+
+// Use an independent reader to verify the portable file contains the picture,
+// even when a player or file manager has its own artwork cache.
+func TestEmbeddedCoverWithFFmpeg(t *testing.T) {
+	if err := Available(); err != nil {
+		t.Skip(err)
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip(err)
+	}
+	cover, err := os.ReadFile("../../public/afterglow.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{"mp3", "flac", "m4a", "wav", "ogg"} {
+		t.Run(ext, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "artwork."+ext)
+			if out, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", path).CombinedOutput(); err != nil {
+				t.Fatal(err, string(out))
+			}
+			if _, err := Write(path, Patch{Fields: map[string]string{}, CoverFile: "../../public/afterglow.jpg", Overwrite: true}); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("ffmpeg", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c:v", "copy", "-f", "image2pipe", "-")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			got, err := cmd.Output()
+			if err != nil || !bytes.Equal(got, cover) {
+				t.Fatalf("independent artwork read failed: %v %s", err, stderr.String())
+			}
+			// A cover-only batch request still writes with fill-empty enabled.
+			if _, err := Write(path, Patch{Fields: map[string]string{}, RewriteCover: true}); err != nil {
+				t.Fatal(err)
+			}
+			got, err = exec.Command("ffmpeg", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c:v", "copy", "-f", "image2pipe", "-").Output()
+			if err != nil || !bytes.Equal(got, cover) {
+				t.Fatal("rewriting existing artwork changed the image", err)
+			}
+			replacement, err := os.ReadFile("../../resources/icon.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Write(path, Patch{Fields: map[string]string{"title": "Original"}, Lyrics: "keep lyrics"}); err != nil {
+				t.Fatal(err)
+			}
+			written, err := Write(path, Patch{
+				Fields: map[string]string{"title": "Must stay original"}, Lyrics: "must keep lyrics",
+				CoverFile: "../../resources/icon.png", RewriteCover: true, Overwrite: false,
+			})
+			if err != nil || written.Title != "Original" || written.Lyrics != "keep lyrics" {
+				t.Fatal("cover rewrite affected protected fields", written, err)
+			}
+			got, err = exec.Command("ffmpeg", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c:v", "copy", "-f", "image2pipe", "-").Output()
+			if err != nil || !bytes.Equal(got, replacement) {
+				t.Fatal("explicit batch cover replacement was skipped", err)
+			}
+		})
+	}
+}
+
+func TestRewriteCoverRequiresExistingImage(t *testing.T) {
+	if err := Available(); err != nil {
+		t.Skip(err)
+	}
+	path := testWAV(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Write(path, Patch{Fields: map[string]string{}, RewriteCover: true}); err == nil {
+		t.Fatal("rewriting a missing cover reported success")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("failed cover rewrite changed the audio file", err)
+	}
+}

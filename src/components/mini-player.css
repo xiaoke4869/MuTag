@@ -1,0 +1,103 @@
+.mini-player {
+  position:fixed; inset:0; isolation:isolate; overflow:clip; container-type:size;
+  background:#181925; color:white; --player-opacity:1; --focus:white;
+  --soft:#fffffff2; --text:white; --selected:#ffffff24; --hover:#ffffff22;
+  --button:white;
+  --app-region:drag; user-select:none; -webkit-user-select:none;
+}
+/* A nearly invisible fill keeps transparent AppKit windows hit-testable. */
+.mini-player[data-background=none] { background:#00000003 }
+.mini-player[data-background=none] .mini-lyrics { text-shadow:none }
+.mini-player[data-background=none] .mini-glyph { mix-blend-mode:plus-lighter }
+.mini-player[data-background=gradient] .player-backdrop i { animation:none }
+.mini-artwork {
+  position:absolute; inset:-24px; z-index:-1; pointer-events:none;
+  background:linear-gradient(135deg,#694b72,#254a64); background-position:center; background-size:cover;
+  filter:blur(20px) brightness(.55); transform:scale(1.1);
+}
+.mini-lyrics {
+  position:absolute; inset:6px 10px; display:grid; align-items:center; overflow:clip;
+  grid-template-columns:minmax(0,1fr); font-size:clamp(32px,9.1cqw,48px);
+  text-align:center; font-weight:650; line-height:1.36; white-space:nowrap;
+  text-shadow:none; transition:filter .18s,opacity .18s;
+  pointer-events:none;
+}
+.mini-lyrics[data-align=left] { text-align:left }
+.mini-following { display:none; color:#fffe; opacity:.46; filter:blur(3px); overflow:hidden; text-overflow:ellipsis }
+.mini-lyrics[data-two] .mini-following { display:block }
+
+/* Move all three copies together. The masks stay anchored to the viewport,
+   narrowing to zero at the visible start and end of the line. */
+@property --mini-offset {
+  syntax:"<length>";
+  inherits:true;
+  initial-value:0px;
+}
+.mini-current {
+  display:grid; grid-template-columns:minmax(0,1fr); isolation:isolate;
+  overflow:hidden; --mini-offset:0px;
+}
+.mini-current > div { grid-area:1/1; min-width:0 }
+.mini-current > div:first-child { color:#fff; opacity:1; filter:none }
+.mini-current .mini-line-track { display:block; width:max-content; transform:translateX(calc(-1 * var(--mini-offset))) }
+.mini-current .mini-glyph { display:inline-block; white-space:pre }
+.mini-lyrics[data-align=center] .mini-line-track { margin:auto }
+.mini-current[data-overflow] {
+  --edge-width:min(11cqw,1.06em);
+  --left:min(var(--edge-width),3 * var(--mini-offset));
+  --right:min(var(--edge-width),3 * (var(--mini-overflow) - var(--mini-offset)));
+  mask-image:linear-gradient(90deg,transparent,black calc(var(--left) * .85),black calc(100% - var(--right) * .85),transparent);
+}
+.mini-current[data-overflow] > div:first-child {
+  mask-image:linear-gradient(90deg,transparent calc(var(--left) / 2),black var(--left),
+    black calc(100% - var(--right)),transparent calc(100% - var(--right) / 2));
+}
+.mini-current > [aria-hidden]:not(:first-child) { mix-blend-mode:plus-lighter }
+.mini-current > div:nth-child(2) {
+  filter:blur(1.7px);
+  mask-image:linear-gradient(90deg,transparent,black calc(var(--left) / 2),transparent var(--left),
+    transparent calc(100% - var(--right)),black calc(100% - var(--right) / 2),transparent);
+}
+.mini-current > div:nth-child(3) {
+  filter:blur(4.5px);
+  mask-image:linear-gradient(90deg,black,transparent calc(var(--left) / 2),transparent calc(100% - var(--right) / 2),black);
+}
+.mini-player::after {
+  content:""; position:absolute; inset:0; background:#120b22; opacity:0;
+  transition:opacity .18s; pointer-events:none;
+}
+.mini-window,.mini-controls {
+  position:absolute; display:flex; align-items:center; z-index:1;
+  transition:opacity .18s; opacity:0; pointer-events:none;
+}
+.mini-window { top:2px; right:4px; gap:2px }
+.mini-controls { inset:30px 12px 2px; flex-direction:column; justify-content:center; gap:0 }
+.mini-transport { display:flex; align-items:center; gap:clamp(12px,4vw,24px) }
+.mini-progress { display:flex; align-items:center; gap:8px; width:100%; font-size:10px; line-height:20px; color:#fffd }
+.mini-progress span { flex:none; min-width:28px; text-align:center }
+.mini-progress input { min-width:0; flex:1 }
+.mini-player :is(button,input) { --app-region:no-drag; cursor:pointer }
+.mini-player .icon-button { width:32px; height:32px; border-radius:50% }
+/* The filled pin already communicates its state. Avoid the app-wide selected
+   background, which reads as an extra ring around this window control. */
+.mini-player .icon-button[aria-pressed=true] { background:transparent; font-weight:inherit }
+.mini-controls .icon-button { width:38px; height:38px }
+.mini-controls .mini-toggle.icon-button {
+  width:44px; height:44px; background:white; color:#211d29; box-shadow:0 3px 12px #1a16332e;
+}
+.mini-controls .mini-toggle.icon-button:hover:not(:disabled) { background:#fffe; color:#211d29 }
+.mini-player[data-controls-armed]:not([data-sizing]) .mini-lyrics { filter:blur(8px); opacity:.38 }
+.mini-player[data-controls-armed]:not([data-sizing])::after { opacity:.2 }
+.mini-player[data-background=none][data-controls-armed]::after { opacity:.68 }
+.mini-player[data-controls-armed]:not([data-sizing]) :is(.mini-controls,.mini-window) {
+  opacity:1; pointer-events:auto;
+}
+.mini-error {
+  position:absolute; z-index:2; bottom:2px; left:8px; right:8px; border-radius:6px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; background:#0009;
+}
+@media (max-height:116px) and (max-width:380px) {
+  .mini-window { gap:0; right:3px; top:1px }
+  .mini-window .icon-button { width:28px; height:28px }
+  .mini-transport { gap:8px }
+}

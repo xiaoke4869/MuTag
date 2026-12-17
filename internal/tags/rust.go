@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/netproxy"
 
 	"mutag/internal/domain"
+	"mutag/internal/filecover"
 	"mutag/internal/files"
 	tagsnative "mutag/native/tags"
 )
@@ -84,16 +85,18 @@ func (t *RustTagger) Write(ctx context.Context, ref files.Ref, patch domain.TagP
 		patch.Fields = map[string]string{}
 	}
 	nativePatch := tagsnative.Patch{
-		Fields:     patch.Fields,
-		CoverFile:  patch.CoverURL, // TagsService has staged the local file.
-		Lyrics:     patch.Lyrics,
-		Overwrite:  patch.Overwrite,
-		ID3Version: t.ID3Version,
+		Fields:       patch.Fields,
+		CoverFile:    patch.CoverURL, // TagsService has staged the local file.
+		RewriteCover: patch.RewriteCover,
+		Lyrics:       patch.Lyrics,
+		Overwrite:    patch.Overwrite,
+		ID3Version:   t.ID3Version,
 	}
 
 	if _, err := tagsnative.Write(path, nativePatch); err != nil {
 		return err
 	}
+	filecover.Notify(path)
 	return nil
 }
 
@@ -117,6 +120,9 @@ func (t *RustTagger) Restore(ctx context.Context, ref files.Ref, snapshot string
 		return fmt.Errorf("该记录没有本地文件路径")
 	}
 	_, err := tagsnative.Restore(path, snapshot)
+	if err == nil {
+		filecover.Notify(path)
+	}
 	return err
 }
 

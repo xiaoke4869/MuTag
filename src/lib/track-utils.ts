@@ -31,8 +31,15 @@ export function candidatePatch(trackId: string, candidate: TagCandidate, checked
     trackId, fields: Object.fromEntries(candidate.fields.filter(f =>
       checked.has(f.key) && f.proposed && f.current !== f.proposed && (overwrite || !f.current)
     ).map(f => [f.key, f.proposed])),
-    overwrite, coverUrl: cover ? candidate.coverUrl : "", lyrics: "", writeSidecar: false, sidecarOnly: false, replaceSidecar: false,
+    overwrite, coverUrl: cover ? candidate.coverUrl : "", rewriteCover: false, lyrics: "", writeSidecar: false, sidecarOnly: false, replaceSidecar: false,
   };
+}
+
+export function batchCoverPatch(candidate: TagCandidate | undefined, hasCover: boolean, enabled: string[], withCover: boolean): Pick<TagPatch, "coverUrl" | "rewriteCover"> {
+  const allowed = candidate && enabled.includes(candidate.provider) &&
+    (candidate.provider !== "musicbrainz" || enabled.includes("coverart"));
+  const coverUrl = withCover && allowed ? candidate.coverUrl : "";
+  return { coverUrl, rewriteCover: withCover && (!!coverUrl || hasCover) };
 }
 export function audioPlayable(format: string) {
   return ["MP3", "FLAC", "M4A", "MP4", "OGG", "WAV"].includes(format.toUpperCase());

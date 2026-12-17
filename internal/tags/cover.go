@@ -3,6 +3,7 @@ package tags
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,18 @@ func Artwork(path string) []byte {
 		return nil
 	}
 	return data
+}
+
+func embeddedArtwork(path string) ([]byte, error) {
+	url, err := tagsnative.Cover(path)
+	if err != nil {
+		return nil, err
+	}
+	_, encoded, ok := strings.Cut(url, ";base64,")
+	if !ok {
+		return nil, fmt.Errorf("无法读回内嵌封面")
+	}
+	return base64.StdEncoding.DecodeString(encoded)
 }
 
 func coverURL(path string, native bool) string {

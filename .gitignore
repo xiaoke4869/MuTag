@@ -27,3 +27,4 @@ mygo_windows_*.syso
 *.keystore
 *.mobileprovision
 .DS_Store
+docs/
